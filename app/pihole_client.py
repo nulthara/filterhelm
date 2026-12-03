@@ -1046,6 +1046,14 @@ class PiholeClient:
                 "Pi-hole action endpoint returned an invalid response", status_code=200
             )
 
+    @staticmethod
+    def _check_config_write_allowed(resp: httpx.Response) -> None:
+        if resp.status_code == 403:
+            raise PiholeAPIError(
+                "Pi-hole refused the config change (HTTP 403); check webserver.api.app_sudo on the instance",
+                status_code=403,
+            )
+
     def patch_config(self, changes: dict[str, Any]) -> dict[str, Any]:
         """`changes` is a JSON merge patch — only the keys being changed,
         nested to match the real config tree (e.g. {"dns": {"queryLogging": False}}).
@@ -1053,6 +1061,7 @@ class PiholeClient:
         merge patch and risks clobbering fields this app doesn't know about.
         """
         resp = self._client.patch("/api/config", json={"config": changes}, headers=self._auth_headers())
+        self._check_config_write_allowed(resp)
         if resp.status_code != 200:
             raise PiholeAPIError(f"PATCH /api/config failed with HTTP {resp.status_code}")
         return resp.json()
@@ -1061,6 +1070,7 @@ class PiholeClient:
         """Append one dns.hosts entry without replacing the full array."""
         path = f"/api/config/dns/hosts/{quote(record, safe='')}"
         resp = self._client.put(path, headers=self._auth_headers())
+        self._check_config_write_allowed(resp)
         if resp.status_code not in (200, 201, 204):
             raise PiholeAPIError(f"PUT dns.hosts entry failed with HTTP {resp.status_code}")
 
@@ -1068,6 +1078,7 @@ class PiholeClient:
         """Remove one exact dns.hosts entry without replacing the full array."""
         path = f"/api/config/dns/hosts/{quote(record, safe='')}"
         resp = self._client.delete(path, headers=self._auth_headers())
+        self._check_config_write_allowed(resp)
         if resp.status_code not in (200, 204):
             raise PiholeAPIError(f"DELETE dns.hosts entry failed with HTTP {resp.status_code}")
 
@@ -1075,6 +1086,7 @@ class PiholeClient:
         """Append one dns.cnameRecords entry without replacing the full array."""
         path = f"/api/config/dns/cnameRecords/{quote(record, safe='')}"
         resp = self._client.put(path, headers=self._auth_headers())
+        self._check_config_write_allowed(resp)
         if resp.status_code not in (200, 201, 204):
             raise PiholeAPIError(
                 f"PUT dns.cnameRecords entry failed with HTTP {resp.status_code}",
@@ -1085,6 +1097,7 @@ class PiholeClient:
         """Remove one exact dns.cnameRecords entry without replacing the full array."""
         path = f"/api/config/dns/cnameRecords/{quote(record, safe='')}"
         resp = self._client.delete(path, headers=self._auth_headers())
+        self._check_config_write_allowed(resp)
         if resp.status_code not in (200, 204):
             raise PiholeAPIError(
                 f"DELETE dns.cnameRecords entry failed with HTTP {resp.status_code}",

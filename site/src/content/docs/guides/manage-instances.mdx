@@ -8,7 +8,7 @@ import Screenshot from '../../../components/Screenshot.astro';
 
 ## Add an instance
 
-Use an app password for each Pi-hole instance. Keep it on the server; do not include it in the URL or in screenshots. FilterHelm uses the Pi-hole FTL 6.x REST API.
+Use an app password for each Pi-hole instance. Keep it on the server; do not include it in the URL or in screenshots. FilterHelm uses the Pi-hole FTL 6.x REST API. To change settings or local DNS records, also set `webserver.api.app_sudo` to `true` on each instance. Without it Pi-hole refuses those changes, and FilterHelm names the setting in the error.
 
 Open **Instances** and add an instance. On a fresh install with no instances, FilterHelm offers to open this form for you after you sign in. Enter a display name, the base URL, and the app password. Use a bare HTTP or HTTPS origin for the base URL. Leave out paths, query strings, fragments, and embedded credentials.
 

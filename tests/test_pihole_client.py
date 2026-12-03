@@ -923,6 +923,32 @@ def test_run_action_403_names_allow_destructive(monkeypatch):
         client._client.close()
 
 
+@pytest.mark.parametrize(("method", "args"), [
+    ("patch_config", ({"dns": {"queryLogging": False}},)),
+    ("add_dns_host", ("192.168.1.10 nas.lan",)),
+    ("delete_dns_host", ("192.168.1.10 nas.lan",)),
+    ("add_dns_cname", ("alias.lan,nas.lan",)),
+    ("delete_dns_cname", ("alias.lan,nas.lan",)),
+])
+def test_config_writes_403_name_app_sudo(monkeypatch, method, args):
+    monkeypatch.setattr(pihole_client, "resolve_instance_destination", private_destination)
+    client = pihole_client.PiholeClient("https://pihole.lan", "secret")
+    client._client.close()
+    client._client = httpx.Client(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(403, text="sensitive upstream details")),
+        base_url="https://pihole.lan",
+    )
+    client._session = Session("session", "csrf")
+    try:
+        with pytest.raises(pihole_client.PiholeAPIError) as caught:
+            getattr(client, method)(*args)
+        assert caught.value.status_code == 403
+        assert "webserver.api.app_sudo" in str(caught.value)
+        assert "sensitive upstream details" not in str(caught.value)
+    finally:
+        client._client.close()
+
+
 @pytest.mark.parametrize(("status_code", "body"), [
     (500, b"sensitive upstream details"),
     (200, b"{\"status\":\"error\"}"),

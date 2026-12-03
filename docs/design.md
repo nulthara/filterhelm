@@ -75,6 +75,9 @@ These rules are the reason the project exists. Every feature follows them.
 
 - Add an instance with a display name, base URL, and app password. The password goes to
   credential storage (§7.3), never to a plain config file.
+- Config writes (settings, local DNS records, CNAMEs) need `webserver.api.app_sudo` on
+  the instance. Without it Pi-hole answers 403, and FilterHelm names the setting in the
+  error.
 - Test the connection before saving, using the same auth call the app uses at runtime.
   Report a clear pass or fail, not a generic network error.
 - Edit and remove instances. Removing an instance only forgets it locally. It never touches
