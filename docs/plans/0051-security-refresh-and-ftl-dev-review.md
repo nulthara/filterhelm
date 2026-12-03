@@ -1,6 +1,6 @@
 # 0051 — Security refresh, upcoming-FTL review, app_sudo hint, release 1.0.6
 
-Status: in-review            <!-- draft | approved | in-progress | in-review | shipped -->
+Status: shipped            <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0051-security-refresh-and-ftl-dev-review
 Author: Claude (architect)
 Date: 2026-12-02
