@@ -86,7 +86,7 @@ left `frontend/package.json` byte-identical, and reported `npm audit` 0.
 | `@rc-component/table` | 1.12.0 → 1.12.1 | antd |
 | `@rc-component/tooltip` | 1.5.2 → 1.5.3 | antd |
 | `@rc-component/tour` | 2.4.0 → 2.4.1 | antd |
-| `@typescript-eslint/*` (9 packages) | 8.74.0 → 8.75.0 | typescript-eslint |
+| `@typescript-eslint/*` (10 packages: `eslint-plugin`, `parser`, `project-service`, `scope-manager`, `tsconfig-utils`, `type-utils`, `types`, `typescript-estree`, `utils`, `visitor-keys`) | 8.74.0 → 8.75.0 | typescript-eslint |
 | `minimatch` (under typescript-estree) | 11.0.10 → 11.0.12 | typescript-eslint |
 | `brace-expansion` (under typescript-estree) | 5.1.2 → 5.1.4 | minimatch |
 
