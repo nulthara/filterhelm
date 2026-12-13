@@ -1445,11 +1445,12 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
         line = _dns_record(hostname, address)
         desired.setdefault(_canonical_addr(address), line)
 
-    added: list[str] = []
-    removed: list[tuple[str, str | None]] = []
+    attempted_adds: list[str] = []
+    attempted_removals: list[str] = []
     try:
         with _client(instance) as client:
-            rows = _parse_dns_hosts(client.get_config())
+            tree = client.get_config()
+            rows = _parse_dns_hosts(tree)
             owners = {row["raw"]: row for row in rows if row["hostname"] == hostname}
             current = {row["entry_ip"] for row in owners.values()}
             if {_canonical_addr(a) for a in payload.expected} != current:
@@ -1460,40 +1461,51 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
             if not to_add and not to_remove:
                 return {"instance": payload.instance, "hostname": hostname, "changed": False, "added": [], "removed": []}
 
-            lost_owner = None
+            original = set(get_setting(tree, "dns.hosts") or [])
             try:
+                # A write can land even if its response never arrives.
                 for line in to_add:
+                    attempted_adds.append(line)
                     client.add_dns_host(line)
-                    added.append(line)
                 for owner in to_remove:
-                    try:
-                        replacement = _delete_dns_host_record(client, owner, hostname, payload.instance)
-                    except HTTPException as exc:
-                        if exc.status_code == 502 and exc.detail.startswith("Partially applied"):
-                            lost_owner = owner["raw"]
-                        raise
-                    removed.append((owner["raw"], replacement))
-            except Exception:
-                missing = []
-                remaining = []
-                for raw, replacement in reversed(removed):
+                    raw = owner["raw"]
+                    attempted_removals.append(raw)
+                    client.delete_dns_host(raw)
+                    replacement = _rewrite_without(raw, hostname)
                     if replacement is not None:
+                        attempted_adds.append(replacement)
+                        client.add_dns_host(replacement)
+            except Exception:
+                try:
+                    fresh = set(get_setting(client.get_config(), "dns.hosts") or [])
+                except Exception:
+                    _partial_dns_failure(
+                        payload.instance, "dns_hostname_set_unverified",
+                        removed=attempted_removals, added=attempted_adds,
+                    )
+
+                missing = []
+                for raw in attempted_removals:
+                    if raw in original and raw not in fresh:
                         try:
-                            client.delete_dns_host(replacement)
+                            client.add_dns_host(raw)
                         except Exception:
-                            remaining.append(replacement)
-                    try:
-                        client.add_dns_host(raw)
-                    except Exception:
-                        missing.append(raw)
-                for line in reversed(added):
+                            missing.append(raw)
+
+                # Keep sibling records available if their original line could not be restored.
+                protected = {_rewrite_without(raw, hostname) for raw in missing}
+                remaining = []
+                for line in dict.fromkeys(attempted_adds):
+                    if line in original or line not in fresh:
+                        continue
+                    if line in protected:
+                        remaining.append(line)
+                        continue
                     try:
                         client.delete_dns_host(line)
                     except Exception:
                         remaining.append(line)
                 if missing or remaining:
-                    if lost_owner is not None:
-                        missing.append(lost_owner)
                     _partial_dns_failure(
                         payload.instance, "dns_hostname_set_orphaned", removed=missing, added=remaining,
                     )
@@ -1503,12 +1515,13 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         raise _api_error(exc) from exc
 
-    raws = [raw for raw, _ in removed]
-    replacements = [line for _, line in removed if line is not None]
     _audit_landed_write(
-        payload.instance, "dns_hostname_set", {"dns.hosts": raws}, {"dns.hosts": added + replacements},
+        payload.instance, "dns_hostname_set", {"dns.hosts": attempted_removals}, {"dns.hosts": attempted_adds},
     )
-    return {"instance": payload.instance, "hostname": hostname, "changed": True, "added": added, "removed": raws}
+    return {
+        "instance": payload.instance, "hostname": hostname, "changed": True,
+        "added": to_add, "removed": attempted_removals,
+    }
 
 
 @router.get("/dns/cnames")

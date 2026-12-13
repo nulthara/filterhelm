@@ -3050,18 +3050,31 @@ def hostname_state(monkeypatch):
     monkeypatch.setattr(api, "record", lambda *args: audits.append(args))
 
     class StatefulClient(FakePiholeClient):
+        reads = 0
+
+        def get_config(self):
+            self.reads += 1
+            assert self.reads <= 2
+            if self.reads == 2 and ("read", "dns.hosts") in failures:
+                raise httpx.ReadTimeout("read timed out")
+            return super().get_config()
+
         def write(self, action, line):
             writes.append((action, line))
             if (action, line) in failures:
                 raise PiholeAPIError("write failed")
+            if action == "delete":
+                hosts.remove(line)
+            elif line not in hosts:
+                hosts.append(line)
+            if (action, line, "after") in failures:
+                raise httpx.ReadTimeout("write timed out")
 
         def add_dns_host(self, line):
             self.write("add", line)
-            hosts.append(line)
 
         def delete_dns_host(self, line):
             self.write("delete", line)
-            hosts.remove(line)
 
     monkeypatch.setattr(api, "PiholeClient", StatefulClient)
     return hosts, writes, failures, audits
@@ -3150,13 +3163,14 @@ def test_dns_hostname_set_rejects_invalid_address(monkeypatch):
 
 
 def test_dns_hostname_set_rolls_back_adds_when_add_fails(hostname_state):
-    hosts, writes, failures, _ = hostname_state
+    hosts, writes, failures, audits = hostname_state
     failures.add(("add", "fd00::10 nas.lan"))
     with pytest.raises(HTTPException) as caught:
         _set_nas(["10.0.0.5", "fd00::10"])
     assert caught.value.status_code in (502, 503)
     assert hosts == ["10.0.0.4 nas.lan"]
     assert writes == [("add", "10.0.0.5 nas.lan"), ("add", "fd00::10 nas.lan"), ("delete", "10.0.0.5 nas.lan")]
+    assert audits == []
 
 
 def test_dns_hostname_set_restores_removed_line_when_remove_fails(hostname_state):
@@ -3168,38 +3182,90 @@ def test_dns_hostname_set_restores_removed_line_when_remove_fails(hostname_state
         _set_nas(expected=["10.0.0.4", "fd00::10"])
     assert caught.value.status_code == 502
     assert sorted(hosts) == original
-    assert writes[-3:] == [("delete", "10.0.0.4 files.lan"), ("add", original[0]), ("delete", "10.0.0.5 nas.lan")]
+    assert writes[-3:] == [("add", original[0]), ("delete", "10.0.0.5 nas.lan"), ("delete", "10.0.0.4 files.lan")]
+    assert audits == []
+
+
+def test_dns_hostname_set_restores_before_deleting_replacement(hostname_state):
+    hosts, writes, failures, audits = hostname_state
+    shared = "10.0.0.4 nas.lan files.lan"
+    replacement = "10.0.0.4 files.lan"
+    hosts[:] = [shared, "fd00::10 nas.lan"]
+    failures.update([("delete", "fd00::10 nas.lan"), ("add", shared)])
+    with pytest.raises(HTTPException) as caught:
+        _set_nas(expected=["10.0.0.4", "fd00::10"])
+    assert caught.value.status_code == 502
+    assert hosts == ["fd00::10 nas.lan", replacement]
+    assert writes[-2:] == [("add", shared), ("delete", "10.0.0.5 nas.lan")]
+    assert ("delete", replacement) not in writes
+    assert audits == [("pihole1", "dns_hostname_set_orphaned", {"dns.hosts": [shared]}, {"dns.hosts": [replacement]})]
+
+
+def test_dns_hostname_set_reconciles_delete_that_landed_then_timed_out(hostname_state):
+    hosts, writes, failures, audits = hostname_state
+    failures.add(("delete", "10.0.0.4 nas.lan", "after"))
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 503
+    assert hosts == ["10.0.0.4 nas.lan"]
+    assert writes[-2:] == [("add", "10.0.0.4 nas.lan"), ("delete", "10.0.0.5 nas.lan")]
+    assert audits == []
+
+
+def test_dns_hostname_set_reconciles_add_that_landed_then_timed_out(hostname_state):
+    hosts, writes, failures, audits = hostname_state
+    failures.add(("add", "10.0.0.5 nas.lan", "after"))
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 503
+    assert hosts == ["10.0.0.4 nas.lan"]
+    assert writes == [("add", "10.0.0.5 nas.lan"), ("delete", "10.0.0.5 nas.lan")]
+    assert audits == []
+
+
+def test_dns_hostname_set_keeps_preexisting_replacement_line(hostname_state):
+    hosts, writes, failures, audits = hostname_state
+    replacement = "10.0.0.4 files.lan"
+    shared = "10.0.0.4 nas.lan files.lan"
+    hosts[:] = [replacement, shared, "fd00::10 nas.lan"]
+    original = hosts.copy()
+    failures.add(("delete", "fd00::10 nas.lan"))
+    with pytest.raises(HTTPException) as caught:
+        _set_nas(expected=["10.0.0.4", "fd00::10"])
+    assert caught.value.status_code == 502
+    assert sorted(hosts) == sorted(original)
+    assert ("add", replacement) in writes
+    assert ("delete", replacement) not in writes
     assert audits == []
 
 
 def test_dns_hostname_set_reports_partial_failure_when_rollback_fails(hostname_state):
-    _, _, failures, audits = hostname_state
+    hosts, _, failures, audits = hostname_state
     failures.update([("delete", "10.0.0.4 nas.lan"), ("delete", "10.0.0.5 nas.lan")])
     with pytest.raises(HTTPException) as caught:
         _set_nas()
     assert caught.value.status_code == 502
     assert "Partially applied" in caught.value.detail
+    assert hosts == ["10.0.0.4 nas.lan", "10.0.0.5 nas.lan"]
     assert audits == [("pihole1", "dns_hostname_set_orphaned", {"dns.hosts": []}, {"dns.hosts": ["10.0.0.5 nas.lan"]})]
 
 
-@pytest.mark.parametrize("rollback_fails", [False, True])
-def test_dns_hostname_set_partial_sibling_failure(hostname_state, rollback_fails):
-    hosts, _, failures, audits = hostname_state
+def test_dns_hostname_set_reports_unverified_when_reread_fails(hostname_state):
+    hosts, writes, failures, audits = hostname_state
     shared = "10.0.0.4 nas.lan files.lan"
+    replacement = "10.0.0.4 files.lan"
     hosts[:] = [shared]
-    failures.update([("add", "10.0.0.4 files.lan"), ("add", shared)])
-    if rollback_fails:
-        failures.add(("delete", "10.0.0.5 nas.lan"))
+    failures.update([("add", replacement), ("read", "dns.hosts")])
     with pytest.raises(HTTPException) as caught:
         _set_nas()
     assert caught.value.status_code == 502
-    assert shared in caught.value.detail
-    assert audits[0][1] == "dns_record_delete_orphaned"
-    if rollback_fails:
-        assert audits[1] == ("pihole1", "dns_hostname_set_orphaned", {"dns.hosts": [shared]}, {"dns.hosts": ["10.0.0.5 nas.lan"]})
-    else:
-        assert len(audits) == 1
-        assert hosts == []
+    assert "Partially applied" in caught.value.detail
+    assert hosts == ["10.0.0.5 nas.lan"]
+    assert writes == [("add", "10.0.0.5 nas.lan"), ("delete", shared), ("add", replacement)]
+    assert audits == [(
+        "pihole1", "dns_hostname_set_unverified",
+        {"dns.hosts": [shared]}, {"dns.hosts": ["10.0.0.5 nas.lan", replacement]},
+    )]
 
 
 def test_dns_hostname_set_route_is_put():
