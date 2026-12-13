@@ -155,6 +155,10 @@ Alternatives rejected:
       - A removal fails: restore the removals that already landed, in reverse. For each one,
         delete its replacement line if there was one, then re-add the owner's `raw`. Then
         delete the landed adds.
+      - `_delete_dns_host_record` can itself raise the 502 from `_partial_dns_failure` when
+        it cannot restore its own line. Treat that as a removal failure. Still roll back the
+        other landed changes, and include that owner's `raw` in `removed` if this rollback
+        also fails. Otherwise re-raise the helper's 502 unchanged.
       - Any rollback step fails: call `_partial_dns_failure(payload.instance,
         "dns_hostname_set_orphaned", removed=<owner raws not restored>, added=<lines not
         rolled back>)`.
