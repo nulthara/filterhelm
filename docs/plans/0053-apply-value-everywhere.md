@@ -44,6 +44,8 @@ Out:
 - Drift page actions. Drift stays read-only and keeps its **Fix in** links.
 - A new CNAME backend endpoint. CNAME propagation reuses `POST` and `PATCH /api/dns/cnames`.
 - A version bump or release.
+- Fresh-state reconcile for `dns_record_update`, `_delete_dns_host_record`, and the CNAME
+  routes. They share the lost-response weakness, and a separate plan fixes them.
 
 ## Approach
 
@@ -62,8 +64,9 @@ touches exactly one instance. No backend route fans out writes.
   common case, and one `dns.hosts` line can carry sibling hostnames. Driving that from the
   frontend with the existing single-record `POST`/`PATCH`/`DELETE` would mean several
   requests per instance, with no rollback across them. `PUT /api/dns/records/hostname` does
-  the whole set in one client session. It reuses `_delete_dns_host_record` for sibling-safe
-  removal and the rollback discipline of `dns_record_update`.
+  the whole set in one client session. It rewrites shared lines with `_rewrite_without` so
+  sibling hostnames survive. On failure it re-reads `dns.hosts` and restores the original
+  lines from that fresh state, so a write that landed but lost its response is still undone.
 - `POST /api/dns/cnames` rejects a second CNAME for an alias. So an instance holds zero or
   one CNAME per alias, and the existing add and update routes cover propagation. An instance
   that somehow holds more than one is reported as blocked and not sent.
@@ -146,24 +149,35 @@ Alternatives rejected:
       the owners whose `entry_ip` is not in the desired set.
    6. If both are empty, return `changed: False` with empty lists. Make no writes and record
       no audit entry.
-   7. Add first, then remove, so the hostname never resolves to nothing mid-change. Call
-      `client.add_dns_host(line)` for each `to_add`. Then call
-      `_delete_dns_host_record(client, owner, hostname, payload.instance)` for each
-      `to_remove`. Keep each returned replacement line.
-   8. Rollback follows `dns_record_update`.
-      - An add fails: delete the adds that already landed, in reverse.
-      - A removal fails: restore the removals that already landed, in reverse. For each one,
-        delete its replacement line if there was one, then re-add the owner's `raw`. Then
-        delete the landed adds.
-      - `_delete_dns_host_record` can itself raise the 502 from `_partial_dns_failure` when
-        it cannot restore its own line. Treat that as a removal failure. Still roll back the
-        other landed changes, and include that owner's `raw` in `removed` if this rollback
-        also fails. Otherwise re-raise the helper's 502 unchanged.
-      - Any rollback step fails: call `_partial_dns_failure(payload.instance,
-        "dns_hostname_set_orphaned", removed=<owner raws not restored>, added=<lines not
-        rolled back>)`.
-      - Otherwise re-raise, so the outer handler maps the error through `_api_error`. Wrap
-        the whole body in the same `except HTTPException: raise` /
+   7. Keep the config tree from step 3 (`tree = client.get_config()`, then parse it) and take
+      the snapshot `original = set(get_setting(tree, "dns.hosts") or [])`. Add first, then remove, so the hostname never resolves to nothing mid-change.
+      Record each write in `attempted` before sending it, so a write whose response is lost
+      is still known.
+      - Call `client.add_dns_host(line)` for each `to_add`.
+      - For each `to_remove` owner, call `client.delete_dns_host(owner["raw"])`. Then, if
+        `_rewrite_without(owner["raw"], hostname)` returns a replacement, call
+        `client.add_dns_host(replacement)`. Do not call `_delete_dns_host_record`, because its
+        nested rollback would compete with step 8.
+   8. On any exception from step 7, reconcile against fresh state.
+      - Re-read `fresh = set(get_setting(client.get_config(), "dns.hosts") or [])`.
+      - Restore first. For each attempted owner `raw` that is in `original` and absent from
+        `fresh`, call `client.add_dns_host(raw)`.
+      - Then remove. For each attempted added line (new addresses and replacements) that is
+        in `fresh` and not in `original`, call `client.delete_dns_host(line)`. Never delete a
+        line that was in `original`.
+      - A failed restore leaves its replacement in place, so sibling hostnames keep
+        resolving. Do not retry.
+      - A line counts as still missing or still present when its restore or delete call
+        raised. Do not re-read a second time.
+      - After the restore and remove passes, if any owner `raw` is still missing or any added
+        line is still present, call `_partial_dns_failure(payload.instance,
+        "dns_hostname_set_orphaned", removed=<owner raws still missing>, added=<added lines
+        still present>)`.
+      - If the fresh re-read raises, call `_partial_dns_failure(payload.instance,
+        "dns_hostname_set_unverified", removed=<every attempted owner raw>, added=<every
+        attempted added line>)`. The state cannot be verified, so report everything attempted.
+      - Otherwise re-raise the original exception, so the outer handler maps it through
+        `_api_error`. Wrap the whole body in the same `except HTTPException: raise` /
         `except Exception: raise _api_error(exc)` shape as the other DNS routes.
    9. On success, call `_audit_landed_write(payload.instance, "dns_hostname_set",
       {"dns.hosts": [owner raws removed]}, {"dns.hosts": [added lines + replacement lines]})`.
@@ -330,8 +344,8 @@ Errors:
 | 404 | (existing `_instance` message) | unknown instance |
 | 422 | `Enter a valid IPv4 or IPv6 address` / `Enter a valid DNS hostname` | bad input, before any client call |
 | 409 | `Records for this hostname changed; refresh and try again` | `expected` ≠ current address set |
-| 502 | `Partially applied — …` | rollback failed (`_partial_dns_failure`) |
-| 502/503 | via `_api_error` | Pi-hole or transport error with a clean rollback |
+| 502 | `Partially applied — …` | reconcile left lines missing or extra, or the re-read failed (`_partial_dns_failure`) |
+| 502/503 | via `_api_error` | Pi-hole or transport error, reconciled back to the original lines |
 
 Frontend (`frontend/src/api.ts`):
 
@@ -356,8 +370,9 @@ setDNSHostname: (input: DNSHostnameSet) =>
   request<DNSHostnameSetResult>('/api/dns/records/hostname', { method: 'PUT', body: JSON.stringify(input) }),
 ```
 
-**Audit events**: `dns_hostname_set` on success, and `dns_hostname_set_orphaned` on rollback
-failure. Both carry the `dns.hosts` key, as the existing DNS events do.
+**Audit events**: `dns_hostname_set` on success. `dns_hostname_set_orphaned` when the
+reconcile leaves lines missing or extra. `dns_hostname_set_unverified` when the re-read after a
+failure itself fails. Both carry the `dns.hosts` key, as the existing DNS events do.
 
 **Unchanged routes reused by the frontend**: `POST`/`PATCH /api/dns/cnames`.
 
@@ -399,13 +414,35 @@ Backend, `tests/test_api.py`. Use `FakePiholeClient` and its `dns.hosts` list.
   Asserts exactly one add.
 - `test_dns_hostname_set_rejects_invalid_address` — desired `["not-an-ip"]`. Asserts 422 and
   no client calls.
-- `test_dns_hostname_set_rolls_back_adds_when_add_fails` — the second add raises. Asserts the
-  first add is deleted, no owner is removed, and the error surfaces as 502/503.
-- `test_dns_hostname_set_restores_removed_line_when_remove_fails` — the delete raises. Asserts
-  the landed add is deleted and the original line is present.
+Failure tests use a stateful fake whose writes can fail before or after changing state.
+Assert final `dns.hosts` contents and audit events in each.
+
+- `test_dns_hostname_set_rolls_back_adds_when_add_fails` — the second add raises before
+  landing. Asserts the first add is deleted, no owner is removed, and the error surfaces as
+  502/503 with no audit.
+- `test_dns_hostname_set_restores_removed_line_when_remove_fails` — the delete raises before
+  landing. Asserts the landed add is deleted and the original line is present.
+- `test_dns_hostname_set_restores_before_deleting_replacement` — stored
+  `10.0.0.4 nas.lan files.lan` and `fd00::10 nas.lan`. The sibling rewrite lands, the
+  `fd00::10` delete fails, and the re-add of the shared line fails. Asserts
+  `10.0.0.4 files.lan` is still present, the restore was attempted before any replacement
+  delete, and `dns_hostname_set_orphaned` lists the shared line as removed.
+- `test_dns_hostname_set_reconciles_delete_that_landed_then_timed_out` — the delete removes
+  the line and then raises `httpx.ReadTimeout`. Asserts the original line is restored, the
+  added line is removed, and no audit is recorded.
+- `test_dns_hostname_set_reconciles_add_that_landed_then_timed_out` — an add stores the line
+  and then raises. Asserts the line is removed and no owner is touched.
+- `test_dns_hostname_set_keeps_preexisting_replacement_line` — stored `10.0.0.4 files.lan` and
+  `10.0.0.4 nas.lan files.lan`. A later write fails. Asserts rollback does not delete
+  `10.0.0.4 files.lan`.
 - `test_dns_hostname_set_reports_partial_failure_when_rollback_fails` — the delete raises and
-  the rollback delete also raises. Asserts 502 `Partially applied` and that the
-  `dns_hostname_set_orphaned` audit was recorded.
+  the rollback delete also raises. Asserts 502 `Partially applied` and the
+  `dns_hostname_set_orphaned` audit with the exact leftover lines.
+- `test_dns_hostname_set_reports_unverified_when_reread_fails` — a write raises and the
+  re-read raises. Asserts 502 and the `dns_hostname_set_unverified` audit listing every
+  attempted line.
+- Remove `test_dns_hostname_set_partial_sibling_failure`. The route no longer calls
+  `_delete_dns_host_record`, so the helper's nested 502 cannot occur.
 - `test_dns_hostname_set_route_is_put` — the route is registered at
   `/api/dns/records/hostname` with method `PUT`.
 - `test_adlist_update_noop_makes_no_write` — request equals stored enabled and groups
@@ -446,7 +483,9 @@ Frontend, `frontend/src/propagate.test.ts`:
    There is no multi-instance write route.
 2. **Diff before write** — the planners send only instances that differ. `dns_hostname_set`
    re-reads fresh state, diffs it, returns `changed: False` without writing when nothing
-   differs, and 409s on a stale `expected`. The CNAME routes keep their existing stale-state
+   differs, and 409s on a stale `expected`. On failure it reconciles against a fresh read and
+   restores original lines before deleting anything, so sibling hostnames survive a failed
+   rollback. The CNAME routes keep their existing stale-state
    checks. The adlist, domain, and group `PATCH` routes gain a no-op check against fresh
    state, so a request that matches the instance writes nothing even when the page was stale.
 3. **Gravity gated behind real changes** — Block Lists propagation only calls
