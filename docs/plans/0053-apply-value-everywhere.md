@@ -134,7 +134,10 @@ Alternatives rejected:
       `_canonical_addr`, keeping first-seen order.
    3. Open one `with _client(instance) as client:` session. Read
       `rows = _parse_dns_hosts(client.get_config())`.
-      `owners = [row for row in rows if hostname in row["entry_hosts"]]`.
+      Select owners with `row["hostname"] == hostname`, then dedupe by `row["raw"]`, keeping
+      first-seen order. `_parse_dns_hosts` emits one row per hostname on a line, so matching on
+      `entry_hosts` would return a shared line once per sibling. A line that repeats the
+      hostname would also appear twice, and `_rewrite_without` already drops every copy.
       `current = {row["entry_ip"] for row in owners}`.
    4. If `{_canonical_addr(a) for a in payload.expected} != current`, raise 409 with
       `"Records for this hostname changed; refresh and try again"`. Make no writes.
@@ -378,7 +381,11 @@ Backend, `tests/test_api.py`. Use `FakePiholeClient` and its `dns.hosts` list.
 - `test_dns_hostname_set_adds_to_instance_without_hostname` — expected `[]` with no stored
   record. Asserts one add and no delete.
 - `test_dns_hostname_set_preserves_sibling_hostnames` — stored `10.0.0.4 nas.lan files.lan`,
-  set nas to `10.0.0.5`. Asserts hosts contain `10.0.0.4 files.lan` and `10.0.0.5 nas.lan`.
+  set nas to `10.0.0.5`. Asserts hosts contain `10.0.0.4 files.lan` and `10.0.0.5 nas.lan`,
+  and that the shared line is deleted exactly once.
+- `test_dns_hostname_set_dedupes_repeated_hostname_line` — stored `10.0.0.4 nas.lan NAS.lan`,
+  set `["10.0.0.5"]`. Asserts one delete, no replacement line, and hosts end as
+  `["10.0.0.5 nas.lan"]`.
 - `test_dns_hostname_set_keeps_matching_dual_stack_record` — stored `10.0.0.4 nas.lan` and
   `fd00::10 nas.lan`, set `["10.0.0.5", "fd00::10"]`. Asserts the IPv6 line is untouched and
   only the IPv4 line is swapped.
