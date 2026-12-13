@@ -1,7 +1,8 @@
 import { commonGroupNames, DEFAULT_GROUP, groupNameMap, sourceGroupNames } from '../groupOptions'
 import { useCallback, useEffect, useState } from 'react'
-import { DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Empty, Form, Input, List, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd'
+import { planEnabled, runPerInstance, summarizePropagation } from '../propagate'
 import type { TableProps } from 'antd'
 import BulkActionBar from './BulkActionBar'
 import { api, type BulkAction, type Adlist, type AdlistRow, type GroupRow } from '../api'
@@ -224,6 +225,36 @@ export default function AdlistsPage() {
     }
   }
 
+  const propagateEnabled = async (row: AdlistRow, source: string, enabled: boolean) => {
+    const targets = planEnabled(row.instances, enabled, source)
+    const change = enabled ? 'Disabled → Enabled' : 'Enabled → Disabled'
+    const confirmed = await modal.confirm({
+      title: `Set ${row.address} to ${enabled ? 'enabled' : 'disabled'} on other instances?`,
+      okText: 'Apply changes',
+      content: (
+        <div>
+          <Typography.Paragraph>Changes apply one instance at a time.</Typography.Paragraph>
+          <Typography.Paragraph>Each changed instance will need a gravity update.</Typography.Paragraph>
+          {targets.map((instance) => <div key={instance}>{instance}: {change}</div>)}
+        </div>
+      ),
+    })
+    if (!confirmed) return
+    setWorking(true)
+    try {
+      const outcome = await runPerInstance(
+        targets.map((instance) => ({ instance })),
+        ({ instance }) => api.updateAdlist(instance, row.address, enabled).then((r) => r.changed),
+      )
+      const { text, failed } = summarizePropagation(outcome)
+      if (failed) message.warning(text, 10)
+      else message.success(text)
+      await load()
+    } finally {
+      setWorking(false)
+    }
+  }
+
   const columns: TableProps<AdlistRow>['columns'] = [
     {
       title: 'Block list', dataIndex: 'address', fixed: 'left', render: (address, row) => {
@@ -243,6 +274,13 @@ export default function AdlistsPage() {
           <Space direction="vertical" size={2}>
             <Space>
               <Switch size="small" checked={adlist.enabled} disabled={working} onChange={(enabled) => void toggle(instance, adlist, enabled)} />
+              {row.state === 'conflict' && (
+                <Tooltip title={`Set ${adlist.enabled ? 'enabled' : 'disabled'} on other instances`}>
+                  <Button size="small" type="text" icon={<CopyOutlined />} disabled={working}
+                    aria-label={`Use ${instance}'s enabled state on other instances`}
+                    onClick={() => void propagateEnabled(row, instance, adlist.enabled)} />
+                </Tooltip>
+              )}
               <Button size="small" disabled={working} onClick={() => setEditing({ instance, row, groups: [...adlist.groups] })}>Edit groups</Button>
               <Typography.Text>{adlist.enabled ? 'Enabled' : 'Disabled'}</Typography.Text>
               <Popconfirm

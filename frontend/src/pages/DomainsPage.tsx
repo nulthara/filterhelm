@@ -1,7 +1,8 @@
 import { commonGroupNames, DEFAULT_GROUP, groupNameMap, sourceGroupNames } from '../groupOptions'
 import { useCallback, useEffect, useState } from 'react'
-import { DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Empty, Form, Input, List, Modal, Popconfirm, Radio, Select, Space, Switch, Table, Tag, Typography } from 'antd'
+import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Empty, Form, Input, List, Modal, Popconfirm, Radio, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd'
+import { planEnabled, runPerInstance, summarizePropagation } from '../propagate'
 import type { TableProps } from 'antd'
 import BulkActionBar from './BulkActionBar'
 import { api, type BulkAction, type DomainRow, type GroupRow } from '../api'
@@ -212,6 +213,35 @@ export default function DomainsPage() {
     }
   }
 
+  const propagateEnabled = async (row: DomainRow, source: string, enabled: boolean) => {
+    const targets = planEnabled(row.instances, enabled, source)
+    const change = enabled ? 'Disabled → Enabled' : 'Enabled → Disabled'
+    const confirmed = await modal.confirm({
+      title: `Set ${row.domain} to ${enabled ? 'enabled' : 'disabled'} on other instances?`,
+      okText: 'Apply changes',
+      content: (
+        <div>
+          <Typography.Paragraph>Changes apply one instance at a time.</Typography.Paragraph>
+          {targets.map((instance) => <div key={instance}>{instance}: {change}</div>)}
+        </div>
+      ),
+    })
+    if (!confirmed) return
+    setWorking(true)
+    try {
+      const outcome = await runPerInstance(
+        targets.map((instance) => ({ instance })),
+        ({ instance }) => api.updateDomain(instance, row.domain, row.type, row.kind, enabled).then((r) => r.changed),
+      )
+      const { text, failed } = summarizePropagation(outcome)
+      if (failed) message.warning(text, 10)
+      else message.success(text)
+      await load()
+    } finally {
+      setWorking(false)
+    }
+  }
+
   const columns: TableProps<DomainRow>['columns'] = [
     {
       title: 'Domain', dataIndex: 'domain', fixed: 'left', render: (domain, row) => {
@@ -240,6 +270,13 @@ export default function DomainsPage() {
           <Space direction="vertical" size={2}>
             <Space>
               <Switch size="small" checked={item.enabled} disabled={working} onChange={(enabled) => void toggle(instance, row, enabled)} />
+              {row.state === 'conflict' && (
+                <Tooltip title={`Set ${item.enabled ? 'enabled' : 'disabled'} on other instances`}>
+                  <Button size="small" type="text" icon={<CopyOutlined />} disabled={working}
+                    aria-label={`Use ${instance}'s enabled state on other instances`}
+                    onClick={() => void propagateEnabled(row, instance, item.enabled)} />
+                </Tooltip>
+              )}
               <Button size="small" disabled={working} onClick={() => setEditing({ instance, row, groups: [...item.groups] })}>Edit groups</Button>
               <Typography.Text>{item.enabled ? 'Enabled' : 'Disabled'}</Typography.Text>
               <Popconfirm

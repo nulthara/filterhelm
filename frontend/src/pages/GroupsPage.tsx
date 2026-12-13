@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Checkbox, Empty, Form, Input, List, Modal, Radio, Select, Skeleton, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd'
+import { planEnabled, runPerInstance, summarizePropagation } from '../propagate'
 import type { TableProps } from 'antd'
 import { api, type GroupOrphans, type GroupRow, type OrphanAction } from '../api'
 
@@ -131,6 +132,38 @@ export default function GroupsPage() {
       </>}
     </Space>
   </Modal>
+  const propagateEnabled = async (row: GroupRow, source: string, enabled: boolean) => {
+    const targets = planEnabled(row.instances, enabled, source)
+    const change = enabled ? 'Disabled → Enabled' : 'Enabled → Disabled'
+    const confirmed = await modal.confirm({
+      title: `Set ${row.name} to ${enabled ? 'enabled' : 'disabled'} on other instances?`,
+      okText: 'Apply changes',
+      content: (
+        <div>
+          <Typography.Paragraph>Changes apply one instance at a time.</Typography.Paragraph>
+          {row.name === 'Default' && !enabled && (
+            <Typography.Paragraph type="warning">Disabling the Default group disables every list and domain still assigned to it.</Typography.Paragraph>
+          )}
+          {targets.map((instance) => <div key={instance}>{instance}: {change}</div>)}
+        </div>
+      ),
+    })
+    if (!confirmed) return
+    setWorking(true)
+    try {
+      const outcome = await runPerInstance(
+        targets.map((instance) => ({ instance })),
+        ({ instance }) => api.updateGroup(instance, row.name, enabled).then((r) => r.changed),
+      )
+      const { text, failed } = summarizePropagation(outcome)
+      if (failed) message.warning(text, 10)
+      else message.success(text)
+      await load()
+    } finally {
+      setWorking(false)
+    }
+  }
+
   const columns: TableProps<GroupRow>['columns'] = [
     { title: 'Name', dataIndex: 'name', fixed: 'left', render: (name, row) => {
       const comment = Object.values(row.instances).find((item) => item.comment)?.comment
@@ -140,7 +173,16 @@ export default function GroupsPage() {
       const item = row.instances[instance]
       if (!item) return errors[instance] ? <Tag color="error">Unavailable</Tag> : <Button size="small" type="dashed" onClick={() => showAdd(instance, row)}>Copy here</Button>
       const toggleControl = <Switch size="small" checked={item.enabled} disabled={working} onChange={(enabled) => void toggle(instance, row, enabled)} />
-      return <Space>{row.name === 'Default' ? <Tooltip title="Disabling the Default group disables every list and domain still assigned to it.">{toggleControl}</Tooltip> : toggleControl}<Typography.Text>{item.enabled ? 'Enabled' : 'Disabled'}</Typography.Text><Button size="small" type="text" danger disabled={working} icon={<DeleteOutlined />} aria-label={`Remove group from ${instance}`} onClick={() => showDelete(instance, row)} /></Space>
+      return <Space>
+        {row.name === 'Default' ? <Tooltip title="Disabling the Default group disables every list and domain still assigned to it.">{toggleControl}</Tooltip> : toggleControl}
+        {row.state === 'conflict' && (
+          <Tooltip title={`Set ${item.enabled ? 'enabled' : 'disabled'} on other instances`}>
+            <Button size="small" type="text" icon={<CopyOutlined />} disabled={working}
+              aria-label={`Use ${instance}'s enabled state on other instances`}
+              onClick={() => void propagateEnabled(row, instance, item.enabled)} />
+          </Tooltip>
+        )}
+        <Typography.Text>{item.enabled ? 'Enabled' : 'Disabled'}</Typography.Text><Button size="small" type="text" danger disabled={working} icon={<DeleteOutlined />} aria-label={`Remove group from ${instance}`} onClick={() => showDelete(instance, row)} /></Space>
     } })),
     { title: 'State', dataIndex: 'state', fixed: 'right', render: (state: GroupRow['state']) => stateTag[state] },
   ]

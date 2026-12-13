@@ -244,9 +244,12 @@ def group_update(instance_name: str, payload: GroupUpdateInput):
     try:
         with _client(instance) as client:
             before = _find_group(client, payload.name)
-            client.update_group(before, enabled=payload.enabled)
-        _audit_landed_write(instance_name, "group_update", _group_data(before), {**_group_data(before), "enabled": payload.enabled})
-        return {"instance": instance_name, "name": payload.name, "enabled": payload.enabled}
+            changed = payload.enabled != before.enabled
+            if changed:
+                client.update_group(before, enabled=payload.enabled)
+        if changed:
+            _audit_landed_write(instance_name, "group_update", _group_data(before), {**_group_data(before), "enabled": payload.enabled})
+        return {"instance": instance_name, "name": payload.name, "enabled": payload.enabled, "changed": changed}
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001

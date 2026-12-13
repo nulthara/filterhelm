@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Empty, Form, Input, List, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd'
+import { CopyOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Checkbox, Empty, Form, Input, List, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
+import { defaultTargets, planDNSHostname, runPerInstance, summarizePropagation } from '../propagate'
 import BulkActionBar from './BulkActionBar'
 import { api, type BulkAction, type DNSRecord, type DNSRecordInput, type DNSRow } from '../api'
 import { BULK_CHUNK_SIZE, runBulkSequentially, summarizeBulk } from '../bulk'
+
+interface EverywhereValues {
+  addresses: string[]
+  targets: string[]
+}
 
 type EditingRecord = DNSRecordInput
 
@@ -42,6 +48,9 @@ export default function DNSHostsTab() {
   const [saving, setSaving] = useState(false)
   const [search, setSearch] = useState('')
   const [currentPage, setCurrentPage] = useState(1)
+  const [everywhere, setEverywhere] = useState<{ row: DNSRow; source?: string }>()
+  const [everywhereForm] = Form.useForm<EverywhereValues>()
+  const reachable = instanceNames.filter((name) => !errors[name])
   const [form] = Form.useForm<DNSRecordInput>()
   const filteredRows = useMemo(() => filterDNSRows(rows, search), [rows, search])
 
@@ -179,8 +188,68 @@ export default function DNSHostsTab() {
     }
   }
 
+  const showEverywhere = (row: DNSRow, source?: string) => {
+    const first = source ?? instanceNames.find((name) => row.instances[name]?.length)
+    if (!first) return
+    const records = row.instances[first]
+    everywhereForm.setFieldsValue({
+      addresses: records.map((record) => record.address),
+      targets: defaultTargets(row.instances, reachable, source),
+    })
+    setEverywhere({ row, source })
+  }
+
+  const reviewEverywhere = async (values: EverywhereValues) => {
+    if (!everywhere) return
+    const { row } = everywhere
+    const { hostname } = row
+    const steps = planDNSHostname(row, values.addresses, values.targets)
+    const changes = steps.filter((step) => step.changed)
+    const review = steps.map(({ instance, expected, addresses, changed }) => {
+      const before = expected.join(', ') || 'missing'
+      const detail = changed ? `${before} → ${addresses.join(', ')}` : 'already matches'
+      return <div key={instance}>{instance}: {detail}</div>
+    })
+    if (!changes.length) {
+      message.info('Every selected instance already matches')
+      return
+    }
+    const confirmed = await modal.confirm({
+      title: `Apply changes to ${hostname}?`,
+      okText: 'Apply changes',
+      content: (
+        <div>
+          <Typography.Paragraph>Changes apply one instance at a time.</Typography.Paragraph>
+          {review}
+        </div>
+      ),
+    })
+    if (!confirmed) return
+    setWorking(true)
+    try {
+      const outcome = await runPerInstance(changes, ({ instance, addresses, expected }) =>
+        api.setDNSHostname({ instance, hostname, addresses, expected }).then((r) => r.changed),
+      )
+      const { text, failed } = summarizePropagation(outcome)
+      if (failed) message.warning(text, 10)
+      else message.success(text)
+      setEverywhere(undefined)
+      await load()
+    } finally {
+      setWorking(false)
+    }
+  }
+
   const columns: TableProps<DNSRow>['columns'] = [
-    { title: 'Hostname', dataIndex: 'hostname', fixed: 'left', render: (value) => <Typography.Text strong>{value}</Typography.Text> },
+    { title: 'Hostname', dataIndex: 'hostname', fixed: 'left', render: (value, row) => (
+      <Space>
+        <Typography.Text strong>{value}</Typography.Text>
+        <Tooltip title="Edit everywhere">
+          <Button size="small" type="text" icon={<EditOutlined />} disabled={working}
+            aria-label={`Edit ${row.hostname} on every instance`} onClick={() => showEverywhere(row)} />
+        </Tooltip>
+      </Space>
+    ) },
     ...instanceNames.map((instance) => ({
       title: instance,
       key: instance,
@@ -203,7 +272,15 @@ export default function DNSHostsTab() {
               <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={`Delete ${record.hostname} from ${instance}`} />
             </Popconfirm>
           </Space>
-        ))}</Space>
+        ))}
+          {row.state !== 'consistent' && (
+            <Tooltip title="Use on other instances">
+              <Button size="small" type="text" icon={<CopyOutlined />} disabled={working}
+                aria-label={`Use ${instance}'s ${row.hostname} records on other instances`}
+                onClick={() => showEverywhere(row, instance)} />
+            </Tooltip>
+          )}
+        </Space>
       },
     })),
     { title: 'State', dataIndex: 'state', fixed: 'right', render: (value: DNSRow['state']) => stateTag[value] },
@@ -260,6 +337,28 @@ export default function DNSHostsTab() {
           emptyText: <Empty description={search.trim() ? `No DNS records match “${search.trim()}”` : 'No local DNS records found'} />,
         }}
       />
+      <Modal
+        title={everywhere?.source
+          ? `Use ${everywhere.source}'s ${everywhere.row.hostname} everywhere`
+          : `Edit ${everywhere?.row.hostname} everywhere`}
+        open={Boolean(everywhere)}
+        forceRender
+        onCancel={() => { if (!working) setEverywhere(undefined) }}
+        onOk={() => everywhereForm.submit()}
+        confirmLoading={working}
+        cancelButtonProps={{ disabled: working }}
+        okText="Review change"
+      >
+        <Form form={everywhereForm} layout="vertical" onFinish={reviewEverywhere}>
+          <Form.Item label="Hostname"><Typography.Text>{everywhere?.row.hostname}</Typography.Text></Form.Item>
+          <Form.Item name="addresses" label="IP addresses" rules={[{ required: true, type: 'array', min: 1 }]}>
+            <Select mode="tags" tokenSeparators={[',', ' ']} />
+          </Form.Item>
+          <Form.Item name="targets" label="Instances" rules={[{ required: true, type: 'array', min: 1 }]}>
+            <Checkbox.Group options={reachable} />
+          </Form.Item>
+        </Form>
+      </Modal>
       <Modal
         title={editing ? `Edit record on ${editing.instance}` : 'Add local DNS record'}
         open={open}

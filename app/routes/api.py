@@ -15,7 +15,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Callable, Literal, NoReturn, TypeVar
+from typing import Annotated, Any, Callable, Literal, NoReturn, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -154,6 +154,24 @@ class DNSRecordInput(BaseModel):
 class DNSRecordUpdate(DNSRecordInput):
     old_hostname: str = Field(min_length=1, max_length=253)
     old_address: str = Field(min_length=1, max_length=45)
+
+
+DNSAddress = Annotated[str, Field(min_length=1, max_length=45)]
+
+
+class DNSHostnameSet(BaseModel):
+    instance: str = Field(min_length=1, max_length=100)
+    hostname: str = Field(min_length=1, max_length=253)
+    addresses: list[DNSAddress] = Field(min_length=1, max_length=16)
+    expected: list[DNSAddress] = Field(default_factory=list, max_length=64)
+
+
+class DNSHostnameSetResult(BaseModel):
+    instance: str
+    hostname: str
+    changed: bool
+    added: list[str]     # record lines added, e.g. "10.0.0.5 nas.lan"
+    removed: list[str]   # raw dns.hosts lines removed or rewritten
 
 
 class CNAMERecordInput(BaseModel):
@@ -1071,10 +1089,13 @@ def adlist_update(instance_name: str, payload: AdlistUpdateInput):
             before = _find_adlist(client, payload.address)
             target_enabled = payload.enabled if payload.enabled is not None else before.enabled
             target_groups = payload.groups if payload.groups is not None else list(before.groups)
-            client.update_adlist(before, enabled=target_enabled, groups=target_groups)
-        mark_gravity_pending(instance_name)
-        _audit_landed_write(instance_name, "adlist_update", _adlist_data(before), {**_adlist_data(before), "enabled": target_enabled, "groups": target_groups})
-        return {"instance": instance_name, "address": payload.address, "enabled": target_enabled, "groups": target_groups, "gravity_pending": True}
+            changed = not (target_enabled == before.enabled and set(target_groups) == set(before.groups))
+            if changed:
+                client.update_adlist(before, enabled=target_enabled, groups=target_groups)
+        if changed:
+            mark_gravity_pending(instance_name)
+            _audit_landed_write(instance_name, "adlist_update", _adlist_data(before), {**_adlist_data(before), "enabled": target_enabled, "groups": target_groups})
+        return {"instance": instance_name, "address": payload.address, "enabled": target_enabled, "groups": target_groups, "gravity_pending": changed, "changed": changed}
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -1413,6 +1434,81 @@ def dns_record_update(payload: DNSRecordUpdate):
         raise _api_error(exc) from exc
     _audit_landed_write(payload.instance, "dns_record_update", {"dns.hosts": old_owner["raw"]}, {"dns.hosts": new_record})
     return {"changed": True, "record": new_record}
+
+
+@router.put("/dns/records/hostname", response_model=DNSHostnameSetResult)
+def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
+    instance = _instance(payload.instance)
+    hostname = payload.hostname.strip().lower().rstrip(".")
+    desired: dict[str, str] = {}
+    for address in payload.addresses:
+        line = _dns_record(hostname, address)
+        desired.setdefault(_canonical_addr(address), line)
+
+    added: list[str] = []
+    removed: list[tuple[str, str | None]] = []
+    try:
+        with _client(instance) as client:
+            rows = _parse_dns_hosts(client.get_config())
+            owners = {row["raw"]: row for row in rows if row["hostname"] == hostname}
+            current = {row["entry_ip"] for row in owners.values()}
+            if {_canonical_addr(a) for a in payload.expected} != current:
+                raise HTTPException(status_code=409, detail="Records for this hostname changed; refresh and try again")
+
+            to_add = [line for address, line in desired.items() if address not in current]
+            to_remove = [row for row in owners.values() if row["entry_ip"] not in desired]
+            if not to_add and not to_remove:
+                return {"instance": payload.instance, "hostname": hostname, "changed": False, "added": [], "removed": []}
+
+            lost_owner = None
+            try:
+                for line in to_add:
+                    client.add_dns_host(line)
+                    added.append(line)
+                for owner in to_remove:
+                    try:
+                        replacement = _delete_dns_host_record(client, owner, hostname, payload.instance)
+                    except HTTPException as exc:
+                        if exc.status_code == 502 and exc.detail.startswith("Partially applied"):
+                            lost_owner = owner["raw"]
+                        raise
+                    removed.append((owner["raw"], replacement))
+            except Exception:
+                missing = []
+                remaining = []
+                for raw, replacement in reversed(removed):
+                    if replacement is not None:
+                        try:
+                            client.delete_dns_host(replacement)
+                        except Exception:
+                            remaining.append(replacement)
+                    try:
+                        client.add_dns_host(raw)
+                    except Exception:
+                        missing.append(raw)
+                for line in reversed(added):
+                    try:
+                        client.delete_dns_host(line)
+                    except Exception:
+                        remaining.append(line)
+                if missing or remaining:
+                    if lost_owner is not None:
+                        missing.append(lost_owner)
+                    _partial_dns_failure(
+                        payload.instance, "dns_hostname_set_orphaned", removed=missing, added=remaining,
+                    )
+                raise
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _api_error(exc) from exc
+
+    raws = [raw for raw, _ in removed]
+    replacements = [line for _, line in removed if line is not None]
+    _audit_landed_write(
+        payload.instance, "dns_hostname_set", {"dns.hosts": raws}, {"dns.hosts": added + replacements},
+    )
+    return {"instance": payload.instance, "hostname": hostname, "changed": True, "added": added, "removed": raws}
 
 
 @router.get("/dns/cnames")

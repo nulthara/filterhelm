@@ -203,6 +203,21 @@ export interface DNSRow {
   state: 'consistent' | 'missing' | 'conflict'
 }
 
+export interface DNSHostnameSet {
+  instance: string
+  hostname: string
+  addresses: string[]
+  expected: string[]
+}
+
+export interface DNSHostnameSetResult {
+  instance: string
+  hostname: string
+  changed: boolean
+  added: string[]
+  removed: string[]
+}
+
 export interface DNSRecordInput {
   instance: string
   hostname: string
@@ -648,7 +663,7 @@ export const api = {
       method: 'POST', body: JSON.stringify({ instances, address, comment, ...(groups ? { groups } : {}) }),
     }),
   updateAdlist: (instance: string, address: string, enabled?: boolean, groups?: number[]) =>
-    request<{ instance: string; address: string; enabled: boolean; groups: number[]; gravity_pending: boolean }>(`/api/adlists/${encodeURIComponent(instance)}`, {
+    request<{ changed: boolean; instance: string; address: string; enabled: boolean; groups: number[]; gravity_pending: boolean }>(`/api/adlists/${encodeURIComponent(instance)}`, {
       method: 'PATCH', body: JSON.stringify({ address, ...(enabled !== undefined ? { enabled } : {}), ...(groups ? { groups } : {}) }),
     }),
   deleteAdlist: (instance: string, address: string) =>
@@ -672,7 +687,7 @@ export const api = {
       method: 'POST', body: JSON.stringify({ instances, domain, type, kind, comment, ...(groups ? { groups } : {}) }),
     }),
   updateDomain: (instance: string, domain: string, type: 'allow' | 'deny', kind: 'exact' | 'regex', enabled?: boolean, groups?: number[]) =>
-    request<{ instance: string; domain: string; type: string; kind: string; enabled: boolean; groups: number[] }>(
+    request<{ changed: boolean; instance: string; domain: string; type: string; kind: string; enabled: boolean; groups: number[] }>(
       `/api/domains/${encodeURIComponent(instance)}`,
       { method: 'PATCH', body: JSON.stringify({ domain, type, kind, ...(enabled !== undefined ? { enabled } : {}), ...(groups ? { groups } : {}) }) },
     ),
@@ -691,7 +706,7 @@ export const api = {
       method: 'POST', body: JSON.stringify({ instances, name, comment }),
     }),
   updateGroup: (instance: string, name: string, enabled: boolean) =>
-    request<{ instance: string; name: string; enabled: boolean }>(
+    request<{ changed: boolean; instance: string; name: string; enabled: boolean }>(
       `/api/groups/${encodeURIComponent(instance)}`,
       { method: 'PATCH', body: JSON.stringify({ name, enabled }) },
     ),
@@ -738,6 +753,8 @@ export const api = {
     request<{ instance: string; record: string }>('/api/dns/records', { method: 'POST', body: JSON.stringify(input) }),
   deleteDNSRecord: (input: DNSRecordInput) =>
     request<{ deleted: string }>('/api/dns/records', { method: 'DELETE', body: JSON.stringify(input) }),
+  setDNSHostname: (input: DNSHostnameSet) =>
+    request<DNSHostnameSetResult>('/api/dns/records/hostname', { method: 'PUT', body: JSON.stringify(input) }),
   updateDNSRecord: (input: DNSRecordInput & { old_hostname: string; old_address: string }) =>
     request<{ changed: boolean; record: string }>('/api/dns/records', { method: 'PATCH', body: JSON.stringify(input) }),
   getSettings: (name: string) =>

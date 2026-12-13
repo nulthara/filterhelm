@@ -418,3 +418,19 @@ def test_group_routes_report_success_when_audit_fails(monkeypatch, caplog, opera
                 assert fake.domains["pihole1"][0].groups == (0,)
     assert 200 <= response.status_code < 300
     assert any(item.name == groups.__name__ and item.exc_info and "audit write failed" in item.message for item in caplog.records)
+
+
+def test_group_update_noop_makes_no_write(monkeypatch):
+    setup_groups(monkeypatch)
+    FakeGroupsPiholeClient.items = {"pihole1": [make_group("Kids")]}
+    result = groups.group_update("pihole1", groups.GroupUpdateInput(name="Kids", enabled=True))
+    assert result["changed"] is False
+    assert FakeGroupsPiholeClient.updated == []
+    assert FakeGroupsPiholeClient.audits == []
+
+
+def test_group_update_reports_changed(monkeypatch):
+    setup_groups(monkeypatch)
+    FakeGroupsPiholeClient.items = {"pihole1": [make_group("Kids")]}
+    result = groups.group_update("pihole1", groups.GroupUpdateInput(name="Kids", enabled=False))
+    assert result["changed"] is True

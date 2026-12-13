@@ -141,6 +141,10 @@ These rules are the reason the project exists. Every feature follows them.
   - **Missing.** The hostname exists on some instances but not this one.
 - Copy a record from one instance to another as a single, confirmed write.
 - Add, edit, and delete records on one selected instance.
+- Edit a hostname everywhere: one dialog sets the value, and each selected instance is
+  updated in turn after a reviewed diff.
+- Use one instance's value on other instances. This is the same dialog, prefilled from
+  the chosen cell.
 - Select several records and remove them with one confirmation. Removal runs one instance
   at a time.
 - Writes use item-level `dns.hosts` operations, so each change touches one record. Each
@@ -155,6 +159,8 @@ These rules are the reason the project exists. Every feature follows them.
 - Add, remove, enable, or disable a list on one instance, or apply the same change to
   several instances in turn.
 - Select several lists and enable, disable, or remove them with one confirmation.
+- Use one instance's enabled state on the other instances that hold the entry, one
+  instance at a time.
 - Assign a list to groups per instance with Edit groups (§5.6).
 - Any list change, including a group change, marks that instance's gravity as pending.
 - **Update gravity** is a separate button, enabled only while the instance has pending
@@ -181,6 +187,8 @@ These rules are the reason the project exists. Every feature follows them.
 - Add, remove, enable, or disable an override on one instance, or add the same override to
   several instances in turn.
 - Select several overrides and enable, disable, or remove them with one confirmation.
+- Use one instance's enabled state on the other instances that hold the entry, one
+  instance at a time.
 - Assign an override to groups per instance with Edit groups (§5.6).
 - Override changes, including group changes, take effect without a gravity run. This was
   confirmed against a live instance.
@@ -190,6 +198,8 @@ These rules are the reason the project exists. Every feature follows them.
 - Show every group across instances, flagging groups that are missing or whose enabled
   state differs.
 - Add a group to one or more instances in turn. Enable, disable, or delete a group on one
+  instance at a time.
+- Use one instance's enabled state on the other instances that hold the entry, one
   instance at a time.
 - Deleting a group first previews the block lists and domains assigned only to that group.
   The operator chooses to leave them unassigned, delete them, or move them to Default.

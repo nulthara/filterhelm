@@ -371,14 +371,18 @@ def domain_update(instance_name: str, payload: DomainUpdateInput):
             before = _find_domain(client, payload.domain, payload.type, payload.kind)
             target_enabled = payload.enabled if payload.enabled is not None else before.enabled
             target_groups = payload.groups if payload.groups is not None else list(before.groups)
-            client.update_domain(before, enabled=target_enabled, groups=target_groups)
-        _audit_landed_write(
-            instance_name,
-            "domain_update",
-            _domain_data(before),
-            {**_domain_data(before), "enabled": target_enabled, "groups": target_groups},
-        )
+            changed = not (target_enabled == before.enabled and set(target_groups) == set(before.groups))
+            if changed:
+                client.update_domain(before, enabled=target_enabled, groups=target_groups)
+        if changed:
+            _audit_landed_write(
+                instance_name,
+                "domain_update",
+                _domain_data(before),
+                {**_domain_data(before), "enabled": target_enabled, "groups": target_groups},
+            )
         return {
+            "changed": changed,
             "instance": instance_name,
             "domain": payload.domain,
             "type": payload.type,

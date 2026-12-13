@@ -897,6 +897,15 @@ def test_adlist_update_group_targeting(monkeypatch, extra, replacement_enabled, 
     result = api.adlist_update("pihole1", api.AdlistUpdateInput(**payload))
     assert result["groups"] == expected
     assert result["enabled"] is enabled
+    if enabled == before_enabled and set(expected) == set(original.groups):
+        assert result["changed"] is False
+        assert calls == []
+        assert audit == []
+        assert items == {"pihole1": [original], "pihole2": [original]}
+        assert result["gravity_pending"] is False
+        assert not api.load_pending_gravity()
+        return
+    assert result["changed"] is True
     assert calls == [("pihole1", original, enabled, expected)]
     assert items["pihole1"][0].groups == tuple(expected)
     assert items["pihole2"] == [original]
@@ -3008,3 +3017,190 @@ def test_health_info_without_system_nulls_host_fields():
         'ftl': {'cpu_percent': 0.02500000037252903, 'mem_percent': 1.4299392700195312},
         'database': {'size': 460140544, 'queries': 2636298, 'sqlite_version': '3.53.1'},
     }
+
+
+def test_adlist_update_noop_makes_no_write(monkeypatch):
+    setup_api(monkeypatch)
+    item = replace(FakePiholeClient.adlists[0], groups=(0, 2))
+    FakePiholeClient.adlists = [item]
+    monkeypatch.setattr(FakePiholeClient, "update_adlist", lambda *a, **kw: pytest.fail("write"))
+    monkeypatch.setattr(api, "record", lambda *a: pytest.fail("audit"))
+    result = api.adlist_update("pihole1", api.AdlistUpdateInput(address=item.address, enabled=True, groups=[2, 0]))
+    assert result["changed"] is False
+    assert result["gravity_pending"] is False
+    assert not api.load_pending_gravity()
+
+
+def test_adlist_update_reports_changed(monkeypatch):
+    setup_api(monkeypatch)
+    result = api.adlist_update("pihole1", api.AdlistUpdateInput(address=FakePiholeClient.adlists[0].address, enabled=False))
+    assert result["changed"] is True
+    assert result["gravity_pending"] is True
+    assert api.load_pending_gravity() == {"pihole1"}
+
+
+@pytest.fixture
+def hostname_state(monkeypatch):
+    setup_api(monkeypatch)
+    hosts = ["10.0.0.4 nas.lan"]
+    writes = []
+    failures = set()
+    audits = []
+    monkeypatch.setitem(FakePiholeClient.tree["dns"], "hosts", hosts)
+    monkeypatch.setattr(api, "record", lambda *args: audits.append(args))
+
+    class StatefulClient(FakePiholeClient):
+        def write(self, action, line):
+            writes.append((action, line))
+            if (action, line) in failures:
+                raise PiholeAPIError("write failed")
+
+        def add_dns_host(self, line):
+            self.write("add", line)
+            hosts.append(line)
+
+        def delete_dns_host(self, line):
+            self.write("delete", line)
+            hosts.remove(line)
+
+    monkeypatch.setattr(api, "PiholeClient", StatefulClient)
+    return hosts, writes, failures, audits
+
+
+def _set_nas(addresses=("10.0.0.5",), expected=("10.0.0.4",)):
+    return api.dns_hostname_set(api.DNSHostnameSet(
+        instance="pihole1", hostname="NAS.lan.", addresses=list(addresses), expected=list(expected),
+    ))
+
+
+def test_dns_hostname_set_replaces_single_address(hostname_state):
+    hosts, writes, _, audits = hostname_state
+    result = _set_nas()
+    assert hosts == ["10.0.0.5 nas.lan"]
+    assert writes == [("add", "10.0.0.5 nas.lan"), ("delete", "10.0.0.4 nas.lan")]
+    assert result == {"instance": "pihole1", "hostname": "nas.lan", "changed": True,
+                      "added": hosts, "removed": ["10.0.0.4 nas.lan"]}
+    assert audits == [("pihole1", "dns_hostname_set", {"dns.hosts": result["removed"]}, {"dns.hosts": hosts})]
+
+
+def test_dns_hostname_set_noop_makes_no_writes(hostname_state, monkeypatch):
+    _, writes, _, audits = hostname_state
+    monkeypatch.setattr(api.PiholeClient, "write", lambda *a: pytest.fail("write"))
+    result = _set_nas(["10.0.0.4"])
+    assert result["changed"] is False
+    assert result["added"] == result["removed"] == writes == audits == []
+
+
+def test_dns_hostname_set_rejects_stale_expected(hostname_state):
+    with pytest.raises(HTTPException) as caught:
+        _set_nas(expected=["10.0.0.9"])
+    assert caught.value.status_code == 409
+    assert hostname_state[1] == []
+
+
+def test_dns_hostname_set_adds_to_instance_without_hostname(hostname_state):
+    hosts, writes, _, _ = hostname_state
+    hosts.clear()
+    _set_nas(expected=[])
+    assert writes == [("add", "10.0.0.5 nas.lan")]
+
+
+def test_dns_hostname_set_preserves_sibling_hostnames(hostname_state):
+    hosts, writes, _, audits = hostname_state
+    shared = "10.0.0.4 nas.lan files.lan"
+    hosts[:] = [shared]
+    _set_nas()
+    assert hosts == ["10.0.0.5 nas.lan", "10.0.0.4 files.lan"]
+    assert writes.count(("delete", shared)) == 1
+    assert audits[0][3] == {"dns.hosts": hosts}
+
+
+def test_dns_hostname_set_dedupes_repeated_hostname_line(hostname_state):
+    hosts, writes, _, _ = hostname_state
+    hosts[:] = ["10.0.0.4 nas.lan NAS.lan"]
+    _set_nas()
+    assert writes == [("add", "10.0.0.5 nas.lan"), ("delete", "10.0.0.4 nas.lan NAS.lan")]
+    assert hosts == ["10.0.0.5 nas.lan"]
+
+
+def test_dns_hostname_set_keeps_matching_dual_stack_record(hostname_state):
+    hosts, writes, _, _ = hostname_state
+    hosts.append("fd00::10 nas.lan")
+    _set_nas(["10.0.0.5", "fd00::10"], ["10.0.0.4", "fd00::10"])
+    assert writes == [("add", "10.0.0.5 nas.lan"), ("delete", "10.0.0.4 nas.lan")]
+    assert hosts == ["fd00::10 nas.lan", "10.0.0.5 nas.lan"]
+
+
+def test_dns_hostname_set_compares_canonical_ipv6(hostname_state):
+    hostname_state[0][:] = ["fd00::10 nas.lan"]
+    assert _set_nas(["fd00::10"], ["fd00:0:0::10"])["changed"] is False
+
+
+def test_dns_hostname_set_dedupes_desired_addresses(hostname_state):
+    _set_nas(["10.0.0.5", "10.0.0.5"])
+    assert hostname_state[1].count(("add", "10.0.0.5 nas.lan")) == 1
+
+
+def test_dns_hostname_set_rejects_invalid_address(monkeypatch):
+    setup_api(monkeypatch)
+    monkeypatch.setattr(api, "_client", lambda *_: pytest.fail("client opened"))
+    with pytest.raises(HTTPException) as caught:
+        _set_nas(["not-an-ip"])
+    assert caught.value.status_code == 422
+
+
+def test_dns_hostname_set_rolls_back_adds_when_add_fails(hostname_state):
+    hosts, writes, failures, _ = hostname_state
+    failures.add(("add", "fd00::10 nas.lan"))
+    with pytest.raises(HTTPException) as caught:
+        _set_nas(["10.0.0.5", "fd00::10"])
+    assert caught.value.status_code in (502, 503)
+    assert hosts == ["10.0.0.4 nas.lan"]
+    assert writes == [("add", "10.0.0.5 nas.lan"), ("add", "fd00::10 nas.lan"), ("delete", "10.0.0.5 nas.lan")]
+
+
+def test_dns_hostname_set_restores_removed_line_when_remove_fails(hostname_state):
+    hosts, writes, failures, audits = hostname_state
+    hosts[:] = ["10.0.0.4 nas.lan files.lan", "fd00::10 nas.lan"]
+    original = hosts.copy()
+    failures.add(("delete", hosts[1]))
+    with pytest.raises(HTTPException) as caught:
+        _set_nas(expected=["10.0.0.4", "fd00::10"])
+    assert caught.value.status_code == 502
+    assert sorted(hosts) == original
+    assert writes[-3:] == [("delete", "10.0.0.4 files.lan"), ("add", original[0]), ("delete", "10.0.0.5 nas.lan")]
+    assert audits == []
+
+
+def test_dns_hostname_set_reports_partial_failure_when_rollback_fails(hostname_state):
+    _, _, failures, audits = hostname_state
+    failures.update([("delete", "10.0.0.4 nas.lan"), ("delete", "10.0.0.5 nas.lan")])
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 502
+    assert "Partially applied" in caught.value.detail
+    assert audits == [("pihole1", "dns_hostname_set_orphaned", {"dns.hosts": []}, {"dns.hosts": ["10.0.0.5 nas.lan"]})]
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_dns_hostname_set_partial_sibling_failure(hostname_state, rollback_fails):
+    hosts, _, failures, audits = hostname_state
+    shared = "10.0.0.4 nas.lan files.lan"
+    hosts[:] = [shared]
+    failures.update([("add", "10.0.0.4 files.lan"), ("add", shared)])
+    if rollback_fails:
+        failures.add(("delete", "10.0.0.5 nas.lan"))
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 502
+    assert shared in caught.value.detail
+    assert audits[0][1] == "dns_record_delete_orphaned"
+    if rollback_fails:
+        assert audits[1] == ("pihole1", "dns_hostname_set_orphaned", {"dns.hosts": [shared]}, {"dns.hosts": ["10.0.0.5 nas.lan"]})
+    else:
+        assert len(audits) == 1
+        assert hosts == []
+
+
+def test_dns_hostname_set_route_is_put():
+    assert any(route.path == "/api/dns/records/hostname" and "PUT" in route.methods for route in api.router.routes)

@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react'
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Empty, Form, Input, InputNumber, List, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd'
+import { CopyOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Checkbox, Empty, Form, Input, InputNumber, List, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { TableProps } from 'antd'
+import { defaultTargets, planCname, runPerInstance, summarizePropagation } from '../propagate'
 import BulkActionBar from './BulkActionBar'
 import { api, type CNAMERecord, type CNAMERecordInput, type CNAMERow } from '../api'
 import { runBulkSequentially, summarizeBulk } from '../bulk'
 import { stateTag } from './DNSHostsTab'
+
+interface EverywhereValues {
+  target: string
+  ttl: number | null
+  targets: string[]
+}
 
 type EditingRecord = CNAMERecordInput
 
@@ -35,6 +42,9 @@ export default function DNSCnamesTab() {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [bulkInstances, setBulkInstances] = useState<string[]>([])
   const [working, setWorking] = useState(false)
+  const [everywhere, setEverywhere] = useState<{ row: CNAMERow; source?: string }>()
+  const [everywhereForm] = Form.useForm<EverywhereValues>()
+  const reachable = instanceNames.filter((name) => !errors[name])
   const [form] = Form.useForm<CNAMERecordInput>()
   const filteredRows = filterCNAMERows(rows, search)
 
@@ -178,8 +188,88 @@ export default function DNSCnamesTab() {
     }
   }
 
+  const showEverywhere = (row: CNAMERow, source?: string) => {
+    const first = source ?? instanceNames.find((name) => row.instances[name]?.length)
+    if (!first) return
+    const records = row.instances[first]
+    everywhereForm.setFieldsValue({
+      target: records[0].target, ttl: records[0].ttl,
+      targets: defaultTargets(row.instances, reachable, source),
+    })
+    setEverywhere({ row, source })
+  }
+
+  const reviewEverywhere = async (values: EverywhereValues) => {
+    if (!everywhere) return
+    const { row } = everywhere
+    const { hostname } = row
+    const { target, ttl = null, targets } = values
+    const steps = planCname(row, { target, ttl }, targets)
+    const changes = steps.filter((step) => step.kind === 'add' || step.kind === 'update')
+    const describe = (record: { target: string; ttl: number | null }) =>
+      `${record.target} (TTL: ${record.ttl ?? 'default'})`
+    const review = steps.map((step) => {
+      let detail = 'already matches'
+      if (step.kind === 'blocked') detail = 'has more than one CNAME for this alias; resolve it manually'
+      if (step.kind === 'add' || step.kind === 'update') {
+        const before = step.kind === 'add' ? 'missing' : describe(step.old)
+        detail = `${before} → ${describe({ target, ttl })}`
+      }
+      return <div key={step.instance}>{step.instance}: {detail}</div>
+    })
+    if (!changes.length && steps.some((step) => step.kind === 'blocked')) {
+      modal.warning({ title: `Review ${hostname}`, content: review })
+      return
+    }
+    if (!changes.length) {
+      message.info('Every selected instance already matches')
+      return
+    }
+    const confirmed = await modal.confirm({
+      title: `Apply changes to ${hostname}?`,
+      okText: 'Apply changes',
+      content: (
+        <div>
+          <Typography.Paragraph>Changes apply one instance at a time.</Typography.Paragraph>
+          {review}
+        </div>
+      ),
+    })
+    if (!confirmed) return
+    setWorking(true)
+    try {
+      const outcome = await runPerInstance(changes, async (step) => {
+        const input = { instance: step.instance, hostname, target, ttl }
+        if (step.kind === 'add') {
+          await api.addDNSCname(input)
+          return true
+        }
+        const { old } = step
+        const result = await api.updateDNSCname({
+          ...input, old_hostname: old.hostname, old_target: old.target, old_ttl: old.ttl,
+        })
+        return result.changed
+      })
+      const { text, failed } = summarizePropagation(outcome)
+      if (failed) message.warning(text, 10)
+      else message.success(text)
+      setEverywhere(undefined)
+      await load()
+    } finally {
+      setWorking(false)
+    }
+  }
+
   const columns: TableProps<CNAMERow>['columns'] = [
-    { title: 'Alias', dataIndex: 'hostname', fixed: 'left', render: (value) => <Typography.Text strong>{value}</Typography.Text> },
+    { title: 'Alias', dataIndex: 'hostname', fixed: 'left', render: (value, row) => (
+      <Space>
+        <Typography.Text strong>{value}</Typography.Text>
+        <Tooltip title="Edit everywhere">
+          <Button size="small" type="text" icon={<EditOutlined />} disabled={working}
+            aria-label={`Edit ${row.hostname} on every instance`} onClick={() => showEverywhere(row)} />
+        </Tooltip>
+      </Space>
+    ) },
     ...instanceNames.map((instance) => ({
       title: instance,
       key: instance,
@@ -203,7 +293,15 @@ export default function DNSCnamesTab() {
               <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={`Delete ${record.hostname} from ${instance}`} />
             </Popconfirm>
           </Space>
-        ))}</Space>
+        ))}
+          {row.state !== 'consistent' && (
+            <Tooltip title="Use on other instances">
+              <Button size="small" type="text" icon={<CopyOutlined />} disabled={working}
+                aria-label={`Use ${instance}'s ${row.hostname} records on other instances`}
+                onClick={() => showEverywhere(row, instance)} />
+            </Tooltip>
+          )}
+        </Space>
       },
     })),
     { title: 'State', dataIndex: 'state', fixed: 'right', render: (value: CNAMERow['state']) => stateTag[value] },
@@ -260,6 +358,31 @@ export default function DNSCnamesTab() {
           emptyText: <Empty description={search.trim() ? `No CNAME records match “${search.trim()}”` : 'No local CNAME records found'} />,
         }}
       />
+      <Modal
+        title={everywhere?.source
+          ? `Use ${everywhere.source}'s ${everywhere.row.hostname} everywhere`
+          : `Edit ${everywhere?.row.hostname} everywhere`}
+        open={Boolean(everywhere)}
+        forceRender
+        onCancel={() => { if (!working) setEverywhere(undefined) }}
+        onOk={() => everywhereForm.submit()}
+        confirmLoading={working}
+        cancelButtonProps={{ disabled: working }}
+        okText="Review change"
+      >
+        <Form form={everywhereForm} layout="vertical" onFinish={reviewEverywhere}>
+          <Form.Item label="Alias"><Typography.Text>{everywhere?.row.hostname}</Typography.Text></Form.Item>
+          <Form.Item name="target" label="Target" rules={[{ required: true, whitespace: true }]}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="ttl" label="TTL" extra="Leave blank to use the Pi-hole default">
+            <InputNumber min={0} max={604800} precision={0} />
+          </Form.Item>
+          <Form.Item name="targets" label="Instances" rules={[{ required: true, type: 'array', min: 1 }]}>
+            <Checkbox.Group options={reachable} />
+          </Form.Item>
+        </Form>
+      </Modal>
       <Modal
         title={editing ? `Edit record on ${editing.instance}` : 'Add local CNAME record'}
         open={open}

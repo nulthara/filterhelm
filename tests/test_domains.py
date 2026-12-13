@@ -283,6 +283,14 @@ def test_domain_update_group_targeting(monkeypatch, extra, replacement_enabled, 
     result = domains.domain_update("pihole1", domains.DomainUpdateInput(**payload))
     assert result["groups"] == expected
     assert result["enabled"] is enabled
+    if enabled == before_enabled and set(expected) == set(original.groups):
+        assert result["changed"] is False
+        assert calls == []
+        assert audit == []
+        assert items == {"pihole1": [original], "pihole2": [original]}
+        assert api.load_pending_gravity() == {"pihole2"}
+        return
+    assert result["changed"] is True
     assert calls == [("pihole1", original, enabled, expected)]
     assert items["pihole1"][0].groups == tuple(expected)
     assert items["pihole2"] == [original]
@@ -291,7 +299,7 @@ def test_domain_update_group_targeting(monkeypatch, extra, replacement_enabled, 
     assert audit[0][3]["groups"] == expected
     assert audit[0][3]["enabled"] is enabled
     assert result == {"instance": "pihole1", "domain": original.domain,
-                               "type": "deny", "kind": "exact", "enabled": enabled, "groups": expected}
+                               "type": "deny", "kind": "exact", "enabled": enabled, "groups": expected, "changed": True}
     assert api.load_pending_gravity() == {"pihole2"}
 
 
@@ -699,3 +707,14 @@ def test_domain_add_with_groups_resolves_per_instance(monkeypatch):
 
 def test_domain_add_missing_group_fails_only_that_instance(monkeypatch):
     _assert_domain_add_groups(monkeypatch, True)
+
+
+def test_domain_update_noop_makes_no_write(monkeypatch):
+    setup_domains(monkeypatch)
+    FakeDomainsPiholeClient.items = {"pihole1": [make_domain("ads.example.com")]}
+    result = domains.domain_update("pihole1", domains.DomainUpdateInput(
+        domain="ads.example.com", type="deny", kind="exact", enabled=True, groups=[0],
+    ))
+    assert result["changed"] is False
+    assert FakeDomainsPiholeClient.updated == []
+    assert FakeDomainsPiholeClient.audits == []
