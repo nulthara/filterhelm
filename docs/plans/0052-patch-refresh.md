@@ -1,6 +1,6 @@
 # 0052 — Patch refresh, base image 3.14.11, release 1.0.7
 
-Status: in-progress            <!-- draft | approved | in-progress | in-review | shipped -->
+Status: shipped            <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0052-patch-refresh
 Author: Claude (architect)
 Date: 2026-12-12
