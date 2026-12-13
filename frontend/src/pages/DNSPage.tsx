@@ -15,6 +15,7 @@ export default function DNSPage({ initialTab = 'hosts' }: DNSPageProps) {
         <div>
           <Typography.Title level={2}>Local DNS</Typography.Title>
           <Typography.Paragraph type="secondary">Compare and manage custom DNS records across Pi-hole instances.</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">Hosts entries can be updated on individual Pi-holes, or at the Hostname level.</Typography.Paragraph>
         </div>
       </div>
       <Tabs defaultActiveKey={initialTab} items={[
