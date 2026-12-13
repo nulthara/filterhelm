@@ -28,6 +28,9 @@ In:
   records on one instance to an exact address set, diffed server-side against fresh state.
 - A new pure frontend module, `frontend/src/propagate.ts`, for planning and the sequential
   per-instance run.
+- A server-side no-op check on `PATCH /api/adlists/{instance}`, `/api/domains/{instance}`,
+  and `/api/groups/{instance}`. A request that changes nothing writes nothing, audits
+  nothing, and marks no gravity pending.
 - Product-rule and public-doc updates for the new actions.
 
 Out:
@@ -65,13 +68,17 @@ touches exactly one instance. No backend route fans out writes.
   one CNAME per alias, and the existing add and update routes cover propagation. An instance
   that somehow holds more than one is reported as blocked and not sent.
 - Block Lists, Domains, and Groups already have per-instance `PATCH` routes that set
-  `enabled`.
+  `enabled`. Today they write unconditionally, and `adlist_update` always marks gravity
+  pending. This plan adds a no-op check to all three, so they skip the write when the
+  requested state equals fresh state.
 
 **Diff before write happens twice.** The frontend planner sends only instances whose
 current value differs. The backend re-reads the instance and diffs again. The set endpoint
 takes `expected`, the addresses the UI showed, and returns 409 when the instance no longer
 matches. The CNAME update route already 409s on a stale original, and add already 409s on an
-existing alias.
+existing alias. The enabled-state routes get a no-op check and no `expected`. They set an
+absolute state, so an instance that changed to the requested state since page load is simply
+skipped, and an instance that changed elsewhere still ends at the state the user chose.
 
 **Targets are explicit and default conservatively.** The dialog lists every reachable
 instance as a checkbox. Unreachable instances (present in `errors`) are not listed. The
@@ -91,9 +98,15 @@ Alternatives rejected:
 
 - `app/routes/api.py` — add `DNSHostnameSet` and `DNSHostnameSetResult` models and the
   `dns_hostname_set` route.
-- `tests/test_api.py` — tests for `dns_hostname_set`.
+- `app/routes/api.py` — no-op check in `adlist_update`.
+- `app/routes/domains.py` — no-op check in `domain_update`.
+- `app/routes/groups.py` — no-op check in `group_update`.
+- `tests/test_api.py` — tests for `dns_hostname_set` and the `adlist_update` no-op check.
+- `tests/test_domains.py` — `domain_update` no-op test; adjust existing update tests.
+- `tests/test_groups.py` — `group_update` no-op test.
 - `frontend/src/api.ts` — add the `DNSHostnameSet` and `DNSHostnameSetResult` types and the
-  `setDNSHostname` client.
+  `setDNSHostname` client. Add `changed: boolean` to the `updateAdlist`, `updateDomain`, and
+  `updateGroup` response types.
 - `frontend/src/propagate.ts` — new. Planners, the sequential runner, and the summary text.
 - `frontend/src/propagate.test.ts` — new. Vitest coverage for `propagate.ts`.
 - `frontend/src/pages/DNSHostsTab.tsx` — Use on other instances, Edit everywhere, and the
@@ -150,9 +163,26 @@ Alternatives rejected:
       Return `changed: True`, plus `added` (the added record lines) and `removed` (the
       removed owners' raws).
 
-3. **`frontend/src/api.ts`** — add the types and `setDNSHostname` client from Contracts.
+3. **No-op checks on the enabled-state routes.** In each route, after `before` is read and
+   the targets are resolved, compare them with `before` inside the same client session.
+   - `adlist_update` and `domain_update`: unchanged when
+     `target_enabled == before.enabled` and `set(target_groups) == set(before.groups)`.
+   - `group_update`: unchanged when `payload.enabled == before.enabled`.
+   - Unchanged: make no client write, record no audit entry, and (adlists) do not call
+     `mark_gravity_pending`. Return the usual body with `changed: False`. For adlists,
+     `gravity_pending` is `False`.
+   - Changed: behave exactly as today, and add `changed: True` to the body. Adlists keep
+     `gravity_pending: True`.
+   - Existing tests whose parametrized cases request the current state (for example
+     `before_enabled=True` with `{"enabled": True}` in `test_adlist_update_group_targeting`
+     and `test_domain_update_group_targeting`) now hit the no-op path. Split those cases out
+     or branch the assertions on whether the request changes anything. Do not weaken the
+     assertions for the changing cases. Add `changed` to exact-dict result assertions.
 
-4. **`frontend/src/propagate.ts`** — pure functions with no React imports.
+4. **`frontend/src/api.ts`** — add the types and `setDNSHostname` client from Contracts. Add
+   `changed: boolean` to the `updateAdlist`, `updateDomain`, and `updateGroup` response types.
+
+5. **`frontend/src/propagate.ts`** — pure functions with no React imports.
    - `planDNSHostname(row: DNSRow, addresses: string[], targets: string[]): DNSHostnameStep[]`.
      One step per target: `{ instance, expected, addresses, changed }`. `expected` is the
      instance's current addresses from `row.instances[instance] ?? []`. `changed` is false
@@ -177,7 +207,7 @@ Alternatives rejected:
    - `defaultTargets(instances: Record<string, unknown>, reachable: string[], exclude?: string): string[]`.
      Returns the reachable instances that hold the entry, minus `exclude`.
 
-5. **`DNSHostsTab.tsx`**.
+6. **`DNSHostsTab.tsx`**.
    - State: `everywhere?: { row: DNSRow; source?: string }`, plus a second
      `Form.useForm<{ addresses: string[]; targets: string[] }>()`.
    - Reachable instances are `instanceNames.filter((name) => !errors[name])`.
@@ -212,7 +242,7 @@ Alternatives rejected:
      Show `summarizePropagation` with `message.warning(text, 10)` on failure and
      `message.success` otherwise. Close the dialog and call `load()`.
 
-6. **`DNSCnamesTab.tsx`** — the same structure as step 5.
+7. **`DNSCnamesTab.tsx`** — the same structure as step 6.
    - Dialog fields: `target` (Input, required) and `ttl` (InputNumber, the same bounds as the
      existing form), plus `targets`.
    - The planner is `planCname`. The confirm lists `add` / `update` steps with before → after.
@@ -223,7 +253,7 @@ Alternatives rejected:
      - `update` → `api.updateDNSCname({ instance, hostname, target, ttl, old_hostname: old.hostname, old_target: old.target, old_ttl: old.ttl })`,
        resolving `r.changed`.
 
-7. **`AdlistsPage.tsx`, `DomainsPage.tsx`, `GroupsPage.tsx`**. When `row.state === 'conflict'`,
+8. **`AdlistsPage.tsx`, `DomainsPage.tsx`, `GroupsPage.tsx`**. When `row.state === 'conflict'`,
    add the same `<CopyOutlined />` button beside each instance's Switch.
    - Tooltip: `` `Set ${item.enabled ? 'enabled' : 'disabled'} on other instances` ``.
    - `aria-label`: `` `Use ${instance}'s enabled state on other instances` ``.
@@ -238,13 +268,13 @@ Alternatives rejected:
      - `api.updateAdlist(instance, row.address, enabled)`
      - `api.updateDomain(instance, row.domain, row.type, row.kind, enabled)`
      - `api.updateGroup(instance, row.name, enabled)`
-   - Each resolves `true`. Respect the page's existing `working` flag while running. Then call
-     `load()`.
+   - Each resolves `r.changed`. Respect the page's existing `working` flag while running.
+     Then call `load()`. Single-row toggles ignore the new field.
 
-8. **Build**. Run `cd frontend && npm run build && npm run lint && npm test`. Commit
+9. **Build**. Run `cd frontend && npm run build && npm run lint && npm test`. Commit
    `app/static/ui/`.
 
-9. **Docs**.
+10. **Docs**.
    - `docs/design.md` §5.2: replace "Add, edit, and delete records on one selected instance."
      with three bullets:
      - Add, edit, and delete records on one selected instance.
@@ -322,9 +352,13 @@ setDNSHostname: (input: DNSHostnameSet) =>
 **Audit events**: `dns_hostname_set` on success, and `dns_hostname_set_orphaned` on rollback
 failure. Both carry the `dns.hosts` key, as the existing DNS events do.
 
-**Unchanged routes reused by the frontend**: `POST`/`PATCH /api/dns/cnames`,
-`PATCH /api/adlists/{instance}`, `PATCH /api/domains/{instance}`, and
-`PATCH /api/groups/{instance}`.
+**Unchanged routes reused by the frontend**: `POST`/`PATCH /api/dns/cnames`.
+
+**Changed routes**: `PATCH /api/adlists/{instance}`, `PATCH /api/domains/{instance}`, and
+`PATCH /api/groups/{instance}` add `changed: bool` to their response. The field is additive.
+Requests and error responses do not change. A request equal to current state now returns
+`changed: false`, makes no write and no audit entry, and for adlists returns
+`gravity_pending: false` without marking gravity pending.
 
 No config keys and no DB changes.
 
@@ -363,6 +397,19 @@ Backend, `tests/test_api.py`. Use `FakePiholeClient` and its `dns.hosts` list.
   `dns_hostname_set_orphaned` audit was recorded.
 - `test_dns_hostname_set_route_is_put` — the route is registered at
   `/api/dns/records/hostname` with method `PUT`.
+- `test_adlist_update_noop_makes_no_write` — request equals stored enabled and groups
+  (groups in a different order). Asserts no `update_adlist` call, no audit entry,
+  `changed` false, `gravity_pending` false, and no instance added to pending gravity.
+- `test_adlist_update_reports_changed` — a real change returns `changed` true and marks
+  gravity pending.
+
+Backend, `tests/test_domains.py` and `tests/test_groups.py`:
+
+- `test_domain_update_noop_makes_no_write` — request equals stored state. Asserts no
+  `update_domain` call, no audit entry, and `changed` false.
+- `test_group_update_noop_makes_no_write` — request equals stored enabled. Asserts no
+  `update_group` call, no audit entry, and `changed` false.
+- `test_group_update_reports_changed` — a real toggle returns `changed` true.
 
 Frontend, `frontend/src/propagate.test.ts`:
 
@@ -388,11 +435,13 @@ Frontend, `frontend/src/propagate.test.ts`:
    There is no multi-instance write route.
 2. **Diff before write** — the planners send only instances that differ. `dns_hostname_set`
    re-reads fresh state, diffs it, returns `changed: False` without writing when nothing
-   differs, and 409s on a stale `expected`. The reused CNAME and enabled routes keep their
-   existing stale-state checks.
+   differs, and 409s on a stale `expected`. The CNAME routes keep their existing stale-state
+   checks. The adlist, domain, and group `PATCH` routes gain a no-op check against fresh
+   state, so a request that matches the instance writes nothing even when the page was stale.
 3. **Gravity gated behind real changes** — Block Lists propagation only calls
-   `updateAdlist` for instances whose enabled state differs, so gravity is marked pending
-   only where a list really changed. Nothing triggers a gravity update. The confirm tells the
+   `updateAdlist` for instances whose enabled state differs. `adlist_update` re-checks
+   against fresh state and marks gravity pending only when it writes, so a stale page
+   cannot mark gravity pending for a list that did not change. Nothing triggers a gravity update. The confirm tells the
    user a gravity update is needed.
 4. **No background scheduler** — every write starts from a confirmed user click. Nothing
    runs on load or on a timer.
@@ -401,7 +450,7 @@ Frontend, `frontend/src/propagate.test.ts`:
 6. **Outbound URLs via `url_policy`** — no new outbound target. The route uses the existing
    `_client(instance)`.
 7. **Auth middleware** — the route is under `/api` with no exemption.
-8. **Compiled frontend committed** — step 8 rebuilds and commits `app/static/ui/`.
+8. **Compiled frontend committed** — step 9 rebuilds and commits `app/static/ui/`.
    `site/dist/` is not committed.
 9. **`main` is production** — the work lands on `feature/0053-apply-value-everywhere`.
 
@@ -425,6 +474,9 @@ Frontend, `frontend/src/propagate.test.ts`:
 - [ ] Block Lists / Domains / Groups conflict rows show the copy icon beside each Switch.
       Apply flips only the differing instances. Block Lists show gravity pending for those
       instances only.
+- [ ] Toggling a Block List on the Pi-hole between load and apply, to the state the user is
+      applying, leaves that instance unwritten, unaudited, and without gravity pending. The
+      summary counts it as "already matched".
 - [ ] Consistent rows show no copy icon. Missing-only rows on Local DNS and CNAME show it,
       because their state is not consistent.
 - [ ] `docs/design.md` and `site/.../pages.mdx` describe the new actions.
