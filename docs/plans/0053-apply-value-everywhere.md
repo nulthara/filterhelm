@@ -45,7 +45,8 @@ Out:
 - A new CNAME backend endpoint. CNAME propagation reuses `POST` and `PATCH /api/dns/cnames`.
 - A version bump or release.
 - Fresh-state reconcile for `dns_record_update`, `_delete_dns_host_record`, and the CNAME
-  routes. They share the lost-response weakness, and a separate plan fixes them.
+  routes. They share the lost-response weakness, and a separate plan fixes them. That plan
+  also adds a per-instance lock across every `dns.hosts` writer.
 
 ## Approach
 
@@ -101,7 +102,9 @@ Alternatives rejected:
 
 - `app/routes/api.py` — add `DNSHostnameSet` and `DNSHostnameSetResult` models and the
   `dns_hostname_set` route.
-- `app/routes/api.py` — no-op check in `adlist_update`.
+- `app/routes/api.py` — no-op check in `adlist_update`, and the `_dns_hosts_lines` helper.
+- `app/pihole_client.py` — `add_dns_host` and `delete_dns_host` pass `status_code` to
+  `PiholeAPIError`.
 - `app/routes/domains.py` — no-op check in `domain_update`.
 - `app/routes/groups.py` — no-op check in `group_update`.
 - `tests/test_api.py` — tests for `dns_hostname_set` and the `adlist_update` no-op check.
@@ -149,21 +152,32 @@ Alternatives rejected:
       the owners whose `entry_ip` is not in the desired set.
    6. If both are empty, return `changed: False` with empty lists. Make no writes and record
       no audit entry.
-   7. Keep the config tree from step 3 (`tree = client.get_config()`, then parse it) and take
-      the snapshot `original = set(get_setting(tree, "dns.hosts") or [])`. Add first, then remove, so the hostname never resolves to nothing mid-change.
-      Record each write in `attempted` before sending it, so a write whose response is lost
-      is still known.
+   7. Keep the config tree from step 3 (`tree = client.get_config()`) and take the snapshot
+      `original = set(_dns_hosts_lines(tree))` before parsing rows. `_dns_hosts_lines(tree)`
+      returns `get_setting(tree, "dns.hosts")` only when it is a list of strings, and raises
+      `PiholeAPIError("Pi-hole returned no dns.hosts list")` otherwise. On the initial read
+      that error surfaces as 502 through `_api_error` before any write. `_parse_dns_hosts`
+      keeps its lenient `or []` for the read-only list page. Add first, then remove, so the hostname never resolves to nothing mid-change.
+      Record each write before sending it. After it returns, mark it confirmed. Classify the
+      write that raised:
+      - Rejected: a `PiholeAPIError` whose `status_code` is 400–499 and that is not a
+        `PiholeActionUnconfirmedError`. Pi-hole answered, so the write did not land and is
+        not ours to undo.
+      - Ambiguous: anything else (transport error or timeout, 5xx, missing `status_code`).
+        It may have landed.
+      Only confirmed writes plus an ambiguous failed write are "ours". A rejected write is
+      dropped from the reconcile sets, so another writer's line is never touched.
       - Call `client.add_dns_host(line)` for each `to_add`.
       - For each `to_remove` owner, call `client.delete_dns_host(owner["raw"])`. Then, if
         `_rewrite_without(owner["raw"], hostname)` returns a replacement, call
         `client.add_dns_host(replacement)`. Do not call `_delete_dns_host_record`, because its
         nested rollback would compete with step 8.
    8. On any exception from step 7, reconcile against fresh state.
-      - Re-read `fresh = set(get_setting(client.get_config(), "dns.hosts") or [])`.
-      - Restore first. For each attempted owner `raw` that is in `original` and absent from
-        `fresh`, call `client.add_dns_host(raw)`.
-      - Then remove. For each attempted added line (new addresses and replacements) that is
-        in `fresh` and not in `original`, call `client.delete_dns_host(line)`. Never delete a
+      - Re-read `fresh = set(_dns_hosts_lines(client.get_config()))`.
+      - Restore first. For each of our owner `raw` removals that is in `original` and absent
+        from `fresh`, call `client.add_dns_host(raw)`.
+      - Then remove. For each of our added lines (new addresses and replacements) that is in
+        `fresh` and not in `original`, call `client.delete_dns_host(line)`. Never delete a
         line that was in `original`.
       - A failed restore leaves its replacement in place, so sibling hostnames keep
         resolving. Do not retry.
@@ -173,12 +187,16 @@ Alternatives rejected:
         line is still present, call `_partial_dns_failure(payload.instance,
         "dns_hostname_set_orphaned", removed=<owner raws still missing>, added=<added lines
         still present>)`.
-      - If the fresh re-read raises, call `_partial_dns_failure(payload.instance,
-        "dns_hostname_set_unverified", removed=<every attempted owner raw>, added=<every
-        attempted added line>)`. The state cannot be verified, so report everything attempted.
+      - If the fresh re-read raises, including `_dns_hosts_lines` rejecting a missing or
+        malformed list, call `_partial_dns_failure(payload.instance,
+        "dns_hostname_set_unverified", removed=<our owner raws>, added=<our added lines>)`.
+        The state cannot be verified, so report every write that may have landed.
       - Otherwise re-raise the original exception, so the outer handler maps it through
         `_api_error`. Wrap the whole body in the same `except HTTPException: raise` /
         `except Exception: raise _api_error(exc)` shape as the other DNS routes.
+   8a. In `app/pihole_client.py`, pass `status_code=resp.status_code` to the
+       `PiholeAPIError` that `add_dns_host` and `delete_dns_host` raise for a non-2xx
+       response. Change nothing else in the client.
    9. On success, call `_audit_landed_write(payload.instance, "dns_hostname_set",
       {"dns.hosts": [owner raws removed]}, {"dns.hosts": [added lines + replacement lines]})`.
       Return `changed: True`, plus `added` (the added record lines) and `removed` (the
@@ -438,6 +456,23 @@ Assert final `dns.hosts` contents and audit events in each.
 - `test_dns_hostname_set_reports_partial_failure_when_rollback_fails` — the delete raises and
   the rollback delete also raises. Asserts 502 `Partially applied` and the
   `dns_hostname_set_orphaned` audit with the exact leftover lines.
+- `test_dns_hostname_set_does_not_undo_concurrent_success` — stored `10.0.0.4 nas.lan`. Before
+  this request's delete, the fake simulates another request: it removes `10.0.0.4 nas.lan`
+  and adds `10.0.0.5 nas.lan`. This request sets `10.0.0.6`, and its delete raises
+  `PiholeAPIError(status_code=404)`. Asserts `10.0.0.6 nas.lan` is removed,
+  `10.0.0.4 nas.lan` is not restored, and `10.0.0.5 nas.lan` remains.
+- `test_dns_hostname_set_ignores_rejected_add` — the add raises
+  `PiholeAPIError(status_code=400)` while another writer's identical line is present.
+  Asserts the reconcile does not delete that line.
+- `test_dns_hostname_set_compensates_5xx_that_landed` — an add stores the line and raises
+  `PiholeAPIError(status_code=500)`. Asserts the line is removed.
+- `test_dns_hostname_set_reports_unverified_when_reread_lacks_hosts` — a write raises and the
+  re-read returns a config without `dns.hosts`. Asserts 502 and the
+  `dns_hostname_set_unverified` audit.
+- `test_dns_hostname_set_rejects_config_without_hosts` — the initial read has no
+  `dns.hosts`. Asserts 502 and no writes.
+- Existing failure tests that inject a "before landing" failure must raise
+  `PiholeAPIError` with a 4xx `status_code`. Timeout tests stay as they are.
 - `test_dns_hostname_set_reports_unverified_when_reread_fails` — a write raises and the
   re-read raises. Asserts 502 and the `dns_hostname_set_unverified` audit listing every
   attempted line.
@@ -485,7 +520,8 @@ Frontend, `frontend/src/propagate.test.ts`:
    re-reads fresh state, diffs it, returns `changed: False` without writing when nothing
    differs, and 409s on a stale `expected`. On failure it reconciles against a fresh read and
    restores original lines before deleting anything, so sibling hostnames survive a failed
-   rollback. The CNAME routes keep their existing stale-state
+   rollback. It undoes only writes that returned success or failed ambiguously, so a write
+   Pi-hole rejected never causes it to touch another writer's line. The CNAME routes keep their existing stale-state
    checks. The adlist, domain, and group `PATCH` routes gain a no-op check against fresh
    state, so a request that matches the instance writes nothing even when the page was stale.
 3. **Gravity gated behind real changes** — Block Lists propagation only calls
