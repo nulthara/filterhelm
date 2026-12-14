@@ -1436,6 +1436,13 @@ def dns_record_update(payload: DNSRecordUpdate):
     return {"changed": True, "record": new_record}
 
 
+def _dns_hosts_lines(tree: dict[str, Any]) -> list[str]:
+    lines = get_setting(tree, "dns.hosts")
+    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+        raise PiholeAPIError("Pi-hole returned no dns.hosts list")
+    return lines
+
+
 @router.put("/dns/records/hostname", response_model=DNSHostnameSetResult)
 def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
     instance = _instance(payload.instance)
@@ -1450,6 +1457,7 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
     try:
         with _client(instance) as client:
             tree = client.get_config()
+            original = set(_dns_hosts_lines(tree))
             rows = _parse_dns_hosts(tree)
             owners = {row["raw"]: row for row in rows if row["hostname"] == hostname}
             current = {row["entry_ip"] for row in owners.values()}
@@ -1461,23 +1469,33 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
             if not to_add and not to_remove:
                 return {"instance": payload.instance, "hostname": hostname, "changed": False, "added": [], "removed": []}
 
-            original = set(get_setting(tree, "dns.hosts") or [])
+            def write(send: Callable[[str], None], line: str, attempted: list[str]) -> None:
+                # Record before sending. A normal return confirms the entry, while
+                # an ambiguous failure leaves it eligible for reconciliation.
+                attempted.append(line)
+                try:
+                    send(line)
+                except PiholeAPIError as exc:
+                    if (
+                        not isinstance(exc, PiholeActionUnconfirmedError)
+                        and exc.status_code is not None
+                        and 400 <= exc.status_code < 500
+                    ):
+                        attempted.pop()
+                    raise
+
             try:
-                # A write can land even if its response never arrives.
                 for line in to_add:
-                    attempted_adds.append(line)
-                    client.add_dns_host(line)
+                    write(client.add_dns_host, line, attempted_adds)
                 for owner in to_remove:
                     raw = owner["raw"]
-                    attempted_removals.append(raw)
-                    client.delete_dns_host(raw)
+                    write(client.delete_dns_host, raw, attempted_removals)
                     replacement = _rewrite_without(raw, hostname)
                     if replacement is not None:
-                        attempted_adds.append(replacement)
-                        client.add_dns_host(replacement)
+                        write(client.add_dns_host, replacement, attempted_adds)
             except Exception:
                 try:
-                    fresh = set(get_setting(client.get_config(), "dns.hosts") or [])
+                    fresh = set(_dns_hosts_lines(client.get_config()))
                 except Exception:
                     _partial_dns_failure(
                         payload.instance, "dns_hostname_set_unverified",

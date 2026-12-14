@@ -3062,7 +3062,7 @@ def hostname_state(monkeypatch):
         def write(self, action, line):
             writes.append((action, line))
             if (action, line) in failures:
-                raise PiholeAPIError("write failed")
+                raise PiholeAPIError("write failed", status_code=400)
             if action == "delete":
                 hosts.remove(line)
             elif line not in hosts:
@@ -3250,6 +3250,90 @@ def test_dns_hostname_set_reports_partial_failure_when_rollback_fails(hostname_s
     assert audits == [("pihole1", "dns_hostname_set_orphaned", {"dns.hosts": []}, {"dns.hosts": ["10.0.0.5 nas.lan"]})]
 
 
+def test_dns_hostname_set_does_not_undo_concurrent_success(hostname_state, monkeypatch):
+    hosts, writes, _, audits = hostname_state
+    original_delete = api.PiholeClient.delete_dns_host
+
+    def concurrent_delete(self, line):
+        if line == "10.0.0.4 nas.lan":
+            hosts.remove(line)
+            hosts.append("10.0.0.5 nas.lan")
+            writes.append(("delete", line))
+            raise PiholeAPIError("already removed", status_code=404)
+        original_delete(self, line)
+
+    monkeypatch.setattr(api.PiholeClient, "delete_dns_host", concurrent_delete)
+    with pytest.raises(HTTPException) as caught:
+        _set_nas(["10.0.0.6"])
+    assert caught.value.status_code == 502
+    assert hosts == ["10.0.0.5 nas.lan"]
+    assert writes == [("add", "10.0.0.6 nas.lan"), ("delete", "10.0.0.4 nas.lan"), ("delete", "10.0.0.6 nas.lan")]
+    assert audits == []
+
+
+def test_dns_hostname_set_ignores_rejected_add(hostname_state, monkeypatch):
+    hosts, writes, failures, audits = hostname_state
+    failures.add(("add", "10.0.0.5 nas.lan"))
+
+    def concurrent_add(self, line):
+        hosts.append(line)
+        self.write("add", line)
+
+    monkeypatch.setattr(api.PiholeClient, "add_dns_host", concurrent_add)
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 502
+    assert hosts == ["10.0.0.4 nas.lan", "10.0.0.5 nas.lan"]
+    assert writes == [("add", "10.0.0.5 nas.lan")]
+    assert audits == []
+
+
+def test_dns_hostname_set_compensates_5xx_that_landed(hostname_state, monkeypatch):
+    hosts, writes, _, audits = hostname_state
+
+    def failed_add(self, line):
+        self.write("add", line)
+        raise PiholeAPIError("write failed", status_code=500)
+
+    monkeypatch.setattr(api.PiholeClient, "add_dns_host", failed_add)
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 502
+    assert hosts == ["10.0.0.4 nas.lan"]
+    assert writes == [("add", "10.0.0.5 nas.lan"), ("delete", "10.0.0.5 nas.lan")]
+    assert audits == []
+
+
+@pytest.mark.parametrize("dns", [{}, {"hosts": "invalid"}, {"hosts": [None]}])
+def test_dns_hostname_set_reports_unverified_when_reread_lacks_hosts(hostname_state, monkeypatch, dns):
+    hosts, writes, failures, audits = hostname_state
+    failures.add(("add", "10.0.0.5 nas.lan", "after"))
+    configs = iter([FakePiholeClient.tree, {"dns": dns}])
+    monkeypatch.setattr(api.PiholeClient, "get_config", lambda self: next(configs))
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 502
+    assert hosts == ["10.0.0.4 nas.lan", "10.0.0.5 nas.lan"]
+    assert writes == [("add", "10.0.0.5 nas.lan")]
+    assert audits == [(
+        "pihole1", "dns_hostname_set_unverified",
+        {"dns.hosts": []}, {"dns.hosts": ["10.0.0.5 nas.lan"]},
+    )]
+
+
+@pytest.mark.parametrize("dns", [{}, {"hosts": "invalid"}, {"hosts": [None]}])
+def test_dns_hostname_set_rejects_config_without_hosts(hostname_state, monkeypatch, dns):
+    hosts, writes, _, audits = hostname_state
+    monkeypatch.setattr(api.PiholeClient, "get_config", lambda self: {"dns": dns})
+    with pytest.raises(HTTPException) as caught:
+        _set_nas(expected=[])
+    assert caught.value.status_code == 502
+    assert caught.value.detail == "Pi-hole returned no dns.hosts list"
+    assert hosts == ["10.0.0.4 nas.lan"]
+    assert writes == []
+    assert audits == []
+
+
 def test_dns_hostname_set_reports_unverified_when_reread_fails(hostname_state):
     hosts, writes, failures, audits = hostname_state
     shared = "10.0.0.4 nas.lan files.lan"
@@ -3264,7 +3348,7 @@ def test_dns_hostname_set_reports_unverified_when_reread_fails(hostname_state):
     assert writes == [("add", "10.0.0.5 nas.lan"), ("delete", shared), ("add", replacement)]
     assert audits == [(
         "pihole1", "dns_hostname_set_unverified",
-        {"dns.hosts": [shared]}, {"dns.hosts": ["10.0.0.5 nas.lan", replacement]},
+        {"dns.hosts": [shared]}, {"dns.hosts": ["10.0.0.5 nas.lan"]},
     )]
 
 

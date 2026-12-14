@@ -1072,7 +1072,9 @@ class PiholeClient:
         resp = self._client.put(path, headers=self._auth_headers())
         self._check_config_write_allowed(resp)
         if resp.status_code not in (200, 201, 204):
-            raise PiholeAPIError(f"PUT dns.hosts entry failed with HTTP {resp.status_code}")
+            raise PiholeAPIError(
+                f"PUT dns.hosts entry failed with HTTP {resp.status_code}", status_code=resp.status_code,
+            )
 
     def delete_dns_host(self, record: str) -> None:
         """Remove one exact dns.hosts entry without replacing the full array."""
@@ -1080,7 +1082,9 @@ class PiholeClient:
         resp = self._client.delete(path, headers=self._auth_headers())
         self._check_config_write_allowed(resp)
         if resp.status_code not in (200, 204):
-            raise PiholeAPIError(f"DELETE dns.hosts entry failed with HTTP {resp.status_code}")
+            raise PiholeAPIError(
+                f"DELETE dns.hosts entry failed with HTTP {resp.status_code}", status_code=resp.status_code,
+            )
 
     def add_dns_cname(self, record: str) -> None:
         """Append one dns.cnameRecords entry without replacing the full array."""
