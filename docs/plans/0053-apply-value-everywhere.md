@@ -46,7 +46,7 @@ Out:
 - A version bump or release.
 - Fresh-state reconcile for `dns_record_update`, `_delete_dns_host_record`, and the CNAME
   routes. They share the lost-response weakness, and a separate plan fixes them. That plan
-  also adds a per-instance lock across every `dns.hosts` writer.
+  makes the other `dns.hosts` writers take the same `_dns_hosts_lock`.
 
 ## Approach
 
@@ -102,7 +102,8 @@ Alternatives rejected:
 
 - `app/routes/api.py` — add `DNSHostnameSet` and `DNSHostnameSetResult` models and the
   `dns_hostname_set` route.
-- `app/routes/api.py` — no-op check in `adlist_update`, and the `_dns_hosts_lines` helper.
+- `app/routes/api.py` — no-op check in `adlist_update`, and the `_dns_hosts_lines` and
+  `_dns_hosts_lock` helpers.
 - `app/pihole_client.py` — `add_dns_host` and `delete_dns_host` pass `status_code` to
   `PiholeAPIError`.
 - `app/routes/domains.py` — no-op check in `domain_update`.
@@ -138,7 +139,14 @@ Alternatives rejected:
    2. Validate every desired address with `_dns_record(hostname, address)`. It raises 422 on a
       bad address or hostname before any client call. Dedupe the desired list by
       `_canonical_addr`, keeping first-seen order.
-   3. Open one `with _client(instance) as client:` session. Read
+   3. Hold `with _dns_hosts_lock(payload.instance):` from here through step 9, so the read,
+      the `expected` check, the writes, and any reconcile are one critical section.
+      `_dns_hosts_lock(name)` returns a module-level `threading.Lock` per instance name,
+      created on first use under a guard lock, following the `threading.Lock` pattern in
+      `app/config.py`. FilterHelm runs as one uvicorn process with no `--workers`, so an
+      in-process lock serializes every FilterHelm call to this route. Only
+      `dns_hostname_set` takes the lock in this plan.
+      Open one `with _client(instance) as client:` session. Read
       `rows = _parse_dns_hosts(client.get_config())`.
       Select owners with `row["hostname"] == hostname`, then dedupe by `row["raw"]`, keeping
       first-seen order. `_parse_dns_hosts` emits one row per hostname on a line, so matching on
@@ -478,6 +486,11 @@ Assert final `dns.hosts` contents and audit events in each.
   attempted line.
 - Remove `test_dns_hostname_set_partial_sibling_failure`. The route no longer calls
   `_delete_dns_host_record`, so the helper's nested 502 cannot occur.
+- `test_dns_hostname_set_serializes_concurrent_calls` — request A blocks inside its first
+  write on a `threading.Event`. Request B starts in a second thread for the same instance and
+  hostname, with the same `expected`. Asserts B makes no config read while A holds the lock,
+  that A succeeds once released, and that B then fails with 409. Every wait uses a timeout so
+  the test cannot hang.
 - `test_dns_hostname_set_route_is_put` — the route is registered at
   `/api/dns/records/hostname` with method `PUT`.
 - `test_adlist_update_noop_makes_no_write` — request equals stored enabled and groups
@@ -521,7 +534,14 @@ Frontend, `frontend/src/propagate.test.ts`:
    differs, and 409s on a stale `expected`. On failure it reconciles against a fresh read and
    restores original lines before deleting anything, so sibling hostnames survive a failed
    rollback. It undoes only writes that returned success or failed ambiguously, so a write
-   Pi-hole rejected never causes it to touch another writer's line. The CNAME routes keep their existing stale-state
+   Pi-hole rejected never causes it to touch another writer's line. A per-instance lock
+   serializes concurrent `dns_hostname_set` calls, so a second call sees the first call's
+   result and 409s on its stale `expected`.
+   Known limitation, accepted: writers outside FilterHelm (Pi-hole's own web UI) are not
+   serialized, because Pi-hole's item-level writes take no precondition. If such a writer
+   adds the identical line while this route's add times out without landing, the reconcile
+   deletes that line. The window is one request timeout, and the deleted line is the record
+   this request tried to create. The CNAME routes keep their existing stale-state
    checks. The adlist, domain, and group `PATCH` routes gain a no-op check against fresh
    state, so a request that matches the instance writes nothing even when the page was stale.
 3. **Gravity gated behind real changes** — Block Lists propagation only calls
