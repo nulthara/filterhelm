@@ -3195,10 +3195,88 @@ def test_dns_hostname_set_restores_before_deleting_replacement(hostname_state):
     with pytest.raises(HTTPException) as caught:
         _set_nas(expected=["10.0.0.4", "fd00::10"])
     assert caught.value.status_code == 502
-    assert hosts == ["fd00::10 nas.lan", replacement]
-    assert writes[-2:] == [("add", shared), ("delete", "10.0.0.5 nas.lan")]
-    assert ("delete", replacement) not in writes
-    assert audits == [("pihole1", "dns_hostname_set_orphaned", {"dns.hosts": [shared]}, {"dns.hosts": [replacement]})]
+    new = "10.0.0.5 nas.lan"
+    assert hosts == ["fd00::10 nas.lan", new, replacement]
+    # Restore first, then skip both protected deletes when the restore fails.
+    assert writes == [
+        ("add", new), ("delete", shared), ("add", replacement),
+        ("delete", "fd00::10 nas.lan"), ("add", shared),
+    ]
+    assert audits == [(
+        "pihole1", "dns_hostname_set_orphaned",
+        {"dns.hosts": [shared]}, {"dns.hosts": [new, replacement]},
+    )]
+
+
+def test_dns_hostname_set_keeps_new_address_when_restore_fails(hostname_state):
+    hosts, writes, failures, audits = hostname_state
+    shared = "10.0.0.4 nas.lan files.lan"
+    new = "10.0.0.5 nas.lan"
+    hosts[:] = [shared]
+    failures.update([("add", "10.0.0.4 files.lan"), ("add", shared)])
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 502
+    assert hosts == [new]
+    assert writes[-1] == ("add", shared)
+    assert audits == [(
+        "pihole1", "dns_hostname_set_orphaned",
+        {"dns.hosts": [shared]}, {"dns.hosts": [new]},
+    )]
+
+
+def test_dns_hostname_set_leaves_state_when_timed_out_delete_is_pending(hostname_state, monkeypatch):
+    hosts, writes, _, audits = hostname_state
+    shared = "10.0.0.4 nas.lan files.lan"
+    new = "10.0.0.5 nas.lan"
+    hosts[:] = [shared]
+    reads = []
+
+    class PendingClient(api.PiholeClient):
+        def get_config(self):
+            reads.append(hosts.copy())
+            return super().get_config()
+
+        def delete_dns_host(self, line):
+            if line == shared:
+                writes.append(("delete", line))
+                raise httpx.ReadTimeout("delete pending")
+            super().delete_dns_host(line)
+
+    monkeypatch.setattr(api, "PiholeClient", PendingClient)
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 502
+    assert reads == [[shared], [shared, new]]
+    assert writes == [("add", new), ("delete", shared)]
+    assert audits == [(
+        "pihole1", "dns_hostname_set_unverified",
+        {"dns.hosts": [shared]}, {"dns.hosts": [new]},
+    )]
+    hosts.remove(shared)  # The pending delete lands after reconciliation.
+    assert hosts == [new]
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_dns_hostname_set_treats_connect_error_as_not_sent(hostname_state, monkeypatch, error):
+    hosts, writes, _, audits = hostname_state
+    original = hosts[0]
+    new = "10.0.0.5 nas.lan"
+    delete = api.PiholeClient.delete_dns_host
+
+    def failed_delete(self, line):
+        if line == original:
+            writes.append(("delete", line))
+            raise error("connection failed")
+        delete(self, line)
+
+    monkeypatch.setattr(api.PiholeClient, "delete_dns_host", failed_delete)
+    with pytest.raises(HTTPException) as caught:
+        _set_nas()
+    assert caught.value.status_code == 503
+    assert hosts == [original]
+    assert writes == [("add", new), ("delete", original), ("delete", new)]
+    assert audits == []
 
 
 def test_dns_hostname_set_reconciles_delete_that_landed_then_timed_out(hostname_state):

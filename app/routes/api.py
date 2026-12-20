@@ -1482,19 +1482,24 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
                 if not to_add and not to_remove:
                     return {"instance": payload.instance, "hostname": hostname, "changed": False, "added": [], "removed": []}
 
+                ambiguous: tuple[str, bool] | None = None
+
                 def write(send: Callable[[str], None], line: str, attempted: list[str]) -> None:
-                    # Record before sending. A normal return confirms the entry, while
-                    # an ambiguous failure leaves it eligible for reconciliation.
+                    nonlocal ambiguous
                     attempted.append(line)
                     try:
                         send(line)
-                    except PiholeAPIError as exc:
-                        if (
-                            not isinstance(exc, PiholeActionUnconfirmedError)
+                    except Exception as exc:
+                        rejected = (
+                            isinstance(exc, PiholeAPIError)
+                            and not isinstance(exc, PiholeActionUnconfirmedError)
                             and exc.status_code is not None
                             and 400 <= exc.status_code < 500
-                        ):
+                        )
+                        if rejected or isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
                             attempted.pop()
+                        else:
+                            ambiguous = (line, attempted is attempted_adds)
                         raise
 
                 try:
@@ -1515,6 +1520,15 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
                             removed=attempted_removals, added=attempted_adds,
                         )
 
+                    if ambiguous is not None:
+                        failed_line, should_be_present = ambiguous
+                        # A pending write could land after this read. Leave cleanup to the operator.
+                        if (failed_line in fresh) != should_be_present:
+                            _partial_dns_failure(
+                                payload.instance, "dns_hostname_set_unverified",
+                                removed=attempted_removals, added=attempted_adds,
+                            )
+
                     missing = []
                     for raw in attempted_removals:
                         if raw in original and raw not in fresh:
@@ -1525,6 +1539,8 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
 
                     # Keep sibling records available if their original line could not be restored.
                     protected = {_rewrite_without(raw, hostname) for raw in missing}
+                    if missing:
+                        protected.update(to_add)
                     remaining = []
                     for line in dict.fromkeys(attempted_adds):
                         if line in original or line not in fresh:
