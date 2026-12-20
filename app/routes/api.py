@@ -14,6 +14,7 @@ import ipaddress
 import logging
 import os
 import re
+import threading
 import time
 from typing import Annotated, Any, Callable, Literal, NoReturn, TypeVar
 from urllib.parse import urlsplit
@@ -1436,6 +1437,17 @@ def dns_record_update(payload: DNSRecordUpdate):
     return {"changed": True, "record": new_record}
 
 
+_dns_hosts_locks: dict[str, threading.Lock] = {}
+_dns_hosts_locks_guard = threading.Lock()
+
+
+def _dns_hosts_lock(name: str) -> threading.Lock:
+    with _dns_hosts_locks_guard:
+        if name not in _dns_hosts_locks:
+            _dns_hosts_locks[name] = threading.Lock()
+        return _dns_hosts_locks[name]
+
+
 def _dns_hosts_lines(tree: dict[str, Any]) -> list[str]:
     lines = get_setting(tree, "dns.hosts")
     if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
@@ -1454,92 +1466,93 @@ def dns_hostname_set(payload: DNSHostnameSet) -> dict[str, Any]:
 
     attempted_adds: list[str] = []
     attempted_removals: list[str] = []
-    try:
-        with _client(instance) as client:
-            tree = client.get_config()
-            original = set(_dns_hosts_lines(tree))
-            rows = _parse_dns_hosts(tree)
-            owners = {row["raw"]: row for row in rows if row["hostname"] == hostname}
-            current = {row["entry_ip"] for row in owners.values()}
-            if {_canonical_addr(a) for a in payload.expected} != current:
-                raise HTTPException(status_code=409, detail="Records for this hostname changed; refresh and try again")
+    with _dns_hosts_lock(payload.instance):
+        try:
+            with _client(instance) as client:
+                tree = client.get_config()
+                original = set(_dns_hosts_lines(tree))
+                rows = _parse_dns_hosts(tree)
+                owners = {row["raw"]: row for row in rows if row["hostname"] == hostname}
+                current = {row["entry_ip"] for row in owners.values()}
+                if {_canonical_addr(a) for a in payload.expected} != current:
+                    raise HTTPException(status_code=409, detail="Records for this hostname changed; refresh and try again")
 
-            to_add = [line for address, line in desired.items() if address not in current]
-            to_remove = [row for row in owners.values() if row["entry_ip"] not in desired]
-            if not to_add and not to_remove:
-                return {"instance": payload.instance, "hostname": hostname, "changed": False, "added": [], "removed": []}
+                to_add = [line for address, line in desired.items() if address not in current]
+                to_remove = [row for row in owners.values() if row["entry_ip"] not in desired]
+                if not to_add and not to_remove:
+                    return {"instance": payload.instance, "hostname": hostname, "changed": False, "added": [], "removed": []}
 
-            def write(send: Callable[[str], None], line: str, attempted: list[str]) -> None:
-                # Record before sending. A normal return confirms the entry, while
-                # an ambiguous failure leaves it eligible for reconciliation.
-                attempted.append(line)
-                try:
-                    send(line)
-                except PiholeAPIError as exc:
-                    if (
-                        not isinstance(exc, PiholeActionUnconfirmedError)
-                        and exc.status_code is not None
-                        and 400 <= exc.status_code < 500
-                    ):
-                        attempted.pop()
-                    raise
-
-            try:
-                for line in to_add:
-                    write(client.add_dns_host, line, attempted_adds)
-                for owner in to_remove:
-                    raw = owner["raw"]
-                    write(client.delete_dns_host, raw, attempted_removals)
-                    replacement = _rewrite_without(raw, hostname)
-                    if replacement is not None:
-                        write(client.add_dns_host, replacement, attempted_adds)
-            except Exception:
-                try:
-                    fresh = set(_dns_hosts_lines(client.get_config()))
-                except Exception:
-                    _partial_dns_failure(
-                        payload.instance, "dns_hostname_set_unverified",
-                        removed=attempted_removals, added=attempted_adds,
-                    )
-
-                missing = []
-                for raw in attempted_removals:
-                    if raw in original and raw not in fresh:
-                        try:
-                            client.add_dns_host(raw)
-                        except Exception:
-                            missing.append(raw)
-
-                # Keep sibling records available if their original line could not be restored.
-                protected = {_rewrite_without(raw, hostname) for raw in missing}
-                remaining = []
-                for line in dict.fromkeys(attempted_adds):
-                    if line in original or line not in fresh:
-                        continue
-                    if line in protected:
-                        remaining.append(line)
-                        continue
+                def write(send: Callable[[str], None], line: str, attempted: list[str]) -> None:
+                    # Record before sending. A normal return confirms the entry, while
+                    # an ambiguous failure leaves it eligible for reconciliation.
+                    attempted.append(line)
                     try:
-                        client.delete_dns_host(line)
-                    except Exception:
-                        remaining.append(line)
-                if missing or remaining:
-                    _partial_dns_failure(
-                        payload.instance, "dns_hostname_set_orphaned", removed=missing, added=remaining,
-                    )
-                raise
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise _api_error(exc) from exc
+                        send(line)
+                    except PiholeAPIError as exc:
+                        if (
+                            not isinstance(exc, PiholeActionUnconfirmedError)
+                            and exc.status_code is not None
+                            and 400 <= exc.status_code < 500
+                        ):
+                            attempted.pop()
+                        raise
 
-    _audit_landed_write(
-        payload.instance, "dns_hostname_set", {"dns.hosts": attempted_removals}, {"dns.hosts": attempted_adds},
-    )
-    return {
-        "instance": payload.instance, "hostname": hostname, "changed": True,
-        "added": to_add, "removed": attempted_removals,
-    }
+                try:
+                    for line in to_add:
+                        write(client.add_dns_host, line, attempted_adds)
+                    for owner in to_remove:
+                        raw = owner["raw"]
+                        write(client.delete_dns_host, raw, attempted_removals)
+                        replacement = _rewrite_without(raw, hostname)
+                        if replacement is not None:
+                            write(client.add_dns_host, replacement, attempted_adds)
+                except Exception:
+                    try:
+                        fresh = set(_dns_hosts_lines(client.get_config()))
+                    except Exception:
+                        _partial_dns_failure(
+                            payload.instance, "dns_hostname_set_unverified",
+                            removed=attempted_removals, added=attempted_adds,
+                        )
+
+                    missing = []
+                    for raw in attempted_removals:
+                        if raw in original and raw not in fresh:
+                            try:
+                                client.add_dns_host(raw)
+                            except Exception:
+                                missing.append(raw)
+
+                    # Keep sibling records available if their original line could not be restored.
+                    protected = {_rewrite_without(raw, hostname) for raw in missing}
+                    remaining = []
+                    for line in dict.fromkeys(attempted_adds):
+                        if line in original or line not in fresh:
+                            continue
+                        if line in protected:
+                            remaining.append(line)
+                            continue
+                        try:
+                            client.delete_dns_host(line)
+                        except Exception:
+                            remaining.append(line)
+                    if missing or remaining:
+                        _partial_dns_failure(
+                            payload.instance, "dns_hostname_set_orphaned", removed=missing, added=remaining,
+                        )
+                    raise
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise _api_error(exc) from exc
+
+        _audit_landed_write(
+            payload.instance, "dns_hostname_set", {"dns.hosts": attempted_removals}, {"dns.hosts": attempted_adds},
+        )
+        return {
+            "instance": payload.instance, "hostname": hostname, "changed": True,
+            "added": to_add, "removed": attempted_removals,
+        }
 
 
 @router.get("/dns/cnames")

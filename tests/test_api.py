@@ -3352,5 +3352,62 @@ def test_dns_hostname_set_reports_unverified_when_reread_fails(hostname_state):
     )]
 
 
+def test_dns_hostname_set_serializes_concurrent_calls(hostname_state, monkeypatch):
+    hosts, _, _, audits = hostname_state
+    writing = threading.Event()
+    release = threading.Event()
+    contended = threading.Event()
+    reads = []
+    results = {}
+    get_lock = api._dns_hosts_lock
+
+    def observed_lock(name):
+        lock = get_lock(name)
+        if lock.locked():
+            contended.set()
+        return lock
+
+    class BlockingClient(api.PiholeClient):
+        def get_config(self):
+            reads.append(threading.current_thread())
+            return super().get_config()
+
+        def write(self, action, line):
+            if not writing.is_set():
+                writing.set()
+                assert release.wait(timeout=3)
+            super().write(action, line)
+
+    monkeypatch.setattr(api, "_dns_hosts_lock", observed_lock)
+    monkeypatch.setattr(api, "PiholeClient", BlockingClient)
+
+    def request(key):
+        try:
+            results[key] = _set_nas()
+        except HTTPException as exc:
+            results[key] = exc.status_code
+
+    first = threading.Thread(target=request, args=("a",), daemon=True)
+    second = threading.Thread(target=request, args=("b",), daemon=True)
+    first.start()
+    try:
+        assert writing.wait(timeout=2)
+        second.start()
+        assert contended.wait(timeout=2)
+        assert reads == [first]
+    finally:
+        release.set()
+        first.join(timeout=2)
+        if second.ident is not None:
+            second.join(timeout=2)
+
+    assert not first.is_alive() and not second.is_alive()
+    assert reads == [first, second]
+    assert results["a"]["changed"] is True
+    assert results["b"] == 409
+    assert hosts == ["10.0.0.5 nas.lan"]
+    assert audits == [("pihole1", "dns_hostname_set", {"dns.hosts": ["10.0.0.4 nas.lan"]}, {"dns.hosts": hosts})]
+
+
 def test_dns_hostname_set_route_is_put():
     assert any(route.path == "/api/dns/records/hostname" and "PUT" in route.methods for route in api.router.routes)
