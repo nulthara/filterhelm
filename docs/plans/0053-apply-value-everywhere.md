@@ -171,8 +171,10 @@ Alternatives rejected:
       - Rejected: a `PiholeAPIError` whose `status_code` is 400–499 and that is not a
         `PiholeActionUnconfirmedError`. Pi-hole answered, so the write did not land and is
         not ours to undo.
-      - Ambiguous: anything else (transport error or timeout, 5xx, missing `status_code`).
-        It may have landed.
+      - Not sent: `httpx.ConnectError` or `httpx.ConnectTimeout`. The connection never
+        opened, so the write did not land. Treat it like a rejected write.
+      - Ambiguous: anything else (read timeout, other transport error, 5xx, missing
+        `status_code`). It may have landed, now or later.
       Only confirmed writes plus an ambiguous failed write are "ours". A rejected write is
       dropped from the reconcile sets, so another writer's line is never touched.
       - Call `client.add_dns_host(line)` for each `to_add`.
@@ -182,11 +184,21 @@ Alternatives rejected:
         nested rollback would compete with step 8.
    8. On any exception from step 7, reconcile against fresh state.
       - Re-read `fresh = set(_dns_hosts_lines(client.get_config()))`.
+      - Pending check. If the failed write was ambiguous and its effect is not visible in
+        `fresh` (an add whose line is absent, or a delete whose line is still present), its
+        outcome is still unknown and it may land later. Make no further writes: no restore
+        and no delete. Call `_partial_dns_failure(payload.instance,
+        "dns_hostname_set_unverified", removed=<our owner raws>, added=<our added lines>)`.
+        An extra record is visible and fixable. A deleted record cannot be seen coming.
+      - Otherwise continue. An ambiguous write whose effect is visible is treated as landed.
       - Restore first. For each of our owner `raw` removals that is in `original` and absent
         from `fresh`, call `client.add_dns_host(raw)`.
       - Then remove. For each of our added lines (new addresses and replacements) that is in
         `fresh` and not in `original`, call `client.delete_dns_host(line)`. Never delete a
         line that was in `original`.
+      - If any original owner `raw` could not be restored, keep every new address line for
+        this hostname (the `to_add` lines) and report them as still present. The hostname
+        then resolves to the requested value instead of to nothing.
       - A failed restore leaves its replacement in place, so sibling hostnames keep
         resolving. Do not retry.
       - A line counts as still missing or still present when its restore or delete call
@@ -486,6 +498,19 @@ Assert final `dns.hosts` contents and audit events in each.
   attempted line.
 - Remove `test_dns_hostname_set_partial_sibling_failure`. The route no longer calls
   `_delete_dns_host_record`, so the helper's nested 502 cannot occur.
+- `test_dns_hostname_set_keeps_new_address_when_restore_fails` — stored
+  `10.0.0.4 nas.lan files.lan`. The new add lands, the shared-line delete lands, the
+  replacement add fails, and the restore of the shared line fails. Asserts
+  `10.0.0.5 nas.lan` is still present and `dns_hostname_set_orphaned` lists the shared line
+  as removed and `10.0.0.5 nas.lan` among the lines still present.
+- `test_dns_hostname_set_leaves_state_when_timed_out_delete_is_pending` — the shared-line
+  delete raises `httpx.ReadTimeout` without landing. The fake applies that delete only after
+  the reconcile read. Asserts no write happens during the reconcile, the
+  `dns_hostname_set_unverified` audit lists every attempted line, and after the late delete
+  `10.0.0.5 nas.lan` is still present.
+- `test_dns_hostname_set_treats_connect_error_as_not_sent` — a delete raises
+  `httpx.ConnectError` without landing. Asserts the normal clean rollback: the landed add is
+  deleted, the original line is untouched, and no audit is recorded.
 - `test_dns_hostname_set_serializes_concurrent_calls` — request A blocks inside its first
   write on a `threading.Event`. Request B starts in a second thread for the same instance and
   hostname, with the same `expected`. Asserts B makes no config read while A holds the lock,
@@ -534,7 +559,9 @@ Frontend, `frontend/src/propagate.test.ts`:
    differs, and 409s on a stale `expected`. On failure it reconciles against a fresh read and
    restores original lines before deleting anything, so sibling hostnames survive a failed
    rollback. It undoes only writes that returned success or failed ambiguously, so a write
-   Pi-hole rejected never causes it to touch another writer's line. A per-instance lock
+   Pi-hole rejected never causes it to touch another writer's line. The reconcile never
+   deletes while an ambiguous write's outcome is unknown, and it keeps the hostname's new
+   address when an original line cannot be restored. A per-instance lock
    serializes concurrent `dns_hostname_set` calls, so a second call sees the first call's
    result and 409s on its stale `expected`.
    Known limitation, accepted: writers outside FilterHelm (Pi-hole's own web UI) are not
