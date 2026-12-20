@@ -498,6 +498,11 @@ Assert final `dns.hosts` contents and audit events in each.
   attempted line.
 - Remove `test_dns_hostname_set_partial_sibling_failure`. The route no longer calls
   `_delete_dns_host_record`, so the helper's nested 502 cannot occur.
+- Update `test_dns_hostname_set_restores_before_deleting_replacement` to the restore-failure
+  rule. It covers the same failed-restore case, so it now asserts `10.0.0.5 nas.lan` is kept
+  (no delete of it after the failed restore) and that the orphaned audit lists both the
+  replacement and `10.0.0.5 nas.lan` as still present. Keep its restore-before-delete
+  ordering assertion.
 - `test_dns_hostname_set_keeps_new_address_when_restore_fails` — stored
   `10.0.0.4 nas.lan files.lan`. The new add lands, the shared-line delete lands, the
   replacement add fails, and the restore of the shared line fails. Asserts
