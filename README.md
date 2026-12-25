@@ -315,7 +315,9 @@ If `/api/info/system` fails, the host rows read Unavailable and the status is at
 **Status.** Pauses blocking on one instance or several for 10 seconds, 30 seconds,
 5 minutes, or indefinitely, and resumes it at any time. Multi-instance changes run one
 instance at a time. If some instances fail, the page reports which ones and keeps the
-successful changes.
+successful changes. A timed pause ends if FTL restarts, and Restart DNS, CNAME writes and
+some Settings changes all restart it. FTL 6.9.1 and later then resume blocking. Earlier
+versions leave it off until you resume it.
 
 **Block Lists.** Shows every subscribed deny list in one table, with enabled state, domain
 count, last update, and which instances are missing a list or disagree on whether it is

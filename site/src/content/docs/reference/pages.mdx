@@ -10,7 +10,7 @@ import Screenshot from '../../../components/Screenshot.astro';
 
 | Page | What you can do |
 | --- | --- |
-| Status | See blocking state per instance, pause blocking, or resume it. Changes to several instances run one instance at a time and report partial failures. |
+| Status | See blocking state per instance, pause blocking, or resume it. Changes to several instances run one instance at a time and report partial failures. A timed pause ends early if FTL restarts, for example after Restart DNS, a CNAME change, or a DNS settings change. |
 | Queries | Read merged recent query logs and 24-hour statistics. The page loads when opened or when you click Apply or Refresh. |
 | Drift | Compare managed entries across reachable instances. Follow a row's Fix in link to the owning page; CNAME rows open the CNAME records tab. |
 | Instances | Add and remove instances, inspect versions and health, and download Teleporter backups. |

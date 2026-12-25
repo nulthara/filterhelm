@@ -27,7 +27,7 @@ const ftlActions: Record<FtlAction, {
   restart_dns: {
     label: 'Restart DNS',
     title: (name) => `Restart DNS on ${name}?`,
-    content: (name) => `FTL restarts and ${name} stops answering DNS queries for a few seconds. Clients that use only this resolver will see failed lookups until it is back.`,
+    content: (name) => `FTL restarts and ${name} stops answering DNS queries for a few seconds. Clients that use only this resolver will see failed lookups until it is back. A timed pause on ${name} ends. FTL 6.9.1 and later resume blocking, and older versions keep blocking off until you resume it.`,
     okText: 'Restart DNS',
     danger: false,
     done: (name) => `DNS restart requested on ${name}`,

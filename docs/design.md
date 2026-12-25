@@ -129,6 +129,11 @@ These rules are the reason the project exists. Every feature follows them.
 - Blocking can be paused for 10 seconds, 30 seconds, 5 minutes, or indefinitely, and
   resumed at any time, on one instance or a selected group.
 - Group changes run one instance at a time and report partial failures.
+- A timed pause ends if FTL restarts. FTL 6.9.1 and later keep the pause in memory and
+  resume blocking. Earlier versions leave blocking off until it is resumed.
+- Restart DNS restarts FTL. So does a Settings apply that changes upstreams, conditional
+  forwarding or query logging, a lower privacy level, and every CNAME write.
+- An indefinite pause is stored in `dns.blocking.active` and survives restarts.
 
 ### 5.2 Local DNS records
 
