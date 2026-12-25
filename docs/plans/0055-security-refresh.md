@@ -1,6 +1,6 @@
 # 0055 — Security refresh, PyYAML CVE, base image shadow update, release 1.0.8
 
-Status: in-review         <!-- draft | approved | in-progress | in-review | shipped -->
+Status: shipped         <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0055-security-refresh
 Base: feature/0054-ftl-6-9-1-compat @ a9a290a (local only; see Approach)
 Author: Claude (architect)

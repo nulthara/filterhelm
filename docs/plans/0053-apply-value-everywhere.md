@@ -1,6 +1,6 @@
 # 0053 — Apply one instance's value everywhere, and edit DNS everywhere
 
-Status: in-progress           <!-- draft | approved | in-progress | in-review | shipped -->
+Status: shipped           <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0053-apply-value-everywhere
 Author: Kyrnveil
 Date: 2026-12-03

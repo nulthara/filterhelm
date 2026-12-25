@@ -1,6 +1,6 @@
 # 0054 — Pi-hole FTL 6.9.1 / Core 6.7 review, timed-pause restart note
 
-Status: in-progress         <!-- draft | approved | in-progress | in-review | shipped -->
+Status: shipped         <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0054-ftl-6-9-1-compat
 Base: origin/feature/0053-apply-value-everywhere @ f9158a6 (not main; see Approach)
 Author: Claude (architect)
