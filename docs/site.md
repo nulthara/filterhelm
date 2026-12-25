@@ -26,8 +26,8 @@ from the repository root before publishing.
 FILTERHELM_REQUIRE_DENYLIST=1 ./.venv/bin/pytest
 ```
 
-The package override pins `postcss-selector-parser` to `7.1.6` to clear
-GHSA-rj75-hqrm-r3gf. Starlight reaches the vulnerable parser through Expressive Code
+The package override pins `postcss-selector-parser` to `7.1.8` to clear
+GHSA-rj75-hqrm-r3gf and GHSA-67xj-gfww-g738. Starlight reaches the vulnerable parser through Expressive Code
 and `postcss-nested` 6.2.0; no patched parser 6.x exists. Remove the override once
 `@expressive-code/core` depends on `postcss-nested` 8 or later, then reinstall,
 build, and require `npm audit` to report 0 vulnerabilities.
