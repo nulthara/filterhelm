@@ -1,11 +1,11 @@
 ---
 title: FilterHelm
-description: FilterHelm is a self-hosted web app for managing several Pi-hole instances from one place.
+description: See where your Pi-holes disagree, and fix it one instance at a time.
 template: splash
 heroScreenshot: drift
 hero:
-  title: Multiple instances. One control plane.
-  tagline: FilterHelm is a self-hosted web app for managing several Pi-hole instances from one place.
+  title: See where your Pi-holes disagree.
+  tagline: FilterHelm is a self-hosted web app that compares your Pi-holes and lets you fix the differences one instance at a time. It asks before it writes, and nothing runs on a schedule.
   actions:
     - text: Get started
       link: /start/first-run/
@@ -39,6 +39,12 @@ import { LinkCard } from '@astrojs/starlight/components';
 - An `amd64` or `arm64` host for the published image.
 
 [Read more about installation](/guides/install-options/).
+
+## Before you install
+
+- **It doesn't sync automatically.** If you want your Pi-holes kept identical, use [nebula-sync](https://github.com/lovelaze/nebula-sync).
+- **It's built with AI.** AI agents write the plans and the code. The maintainer decides what gets built and approves every merge. [How it's built](https://github.com/nulthara/filterhelm#how-this-is-built).
+- **It stores your Pi-hole passwords on the server.** In Docker, that file isn't encrypted. Keep FilterHelm on a private network.
 
 ## Get help
 
