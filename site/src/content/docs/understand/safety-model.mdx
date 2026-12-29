@@ -30,7 +30,7 @@ Sequential changes reduce the chance of taking every resolver down together. The
 
 Adding, copying, enabling, disabling, or removing a block list does not run gravity. A real list change marks that instance as pending. You then choose and confirm **Update gravity**. A failed update leaves the instance pending so you can retry.
 
-FilterHelm has no background scheduler, startup mutation, or timer that reconciles instances. It does not run gravity or restart FTL without an explicit, confirmed action.
+FilterHelm has no background scheduler, startup mutation, or timer that reconciles instances. It does not run gravity or restart FTL without an explicit, confirmed action. CNAME changes and some settings changes make Pi-hole restart FTL. The confirmation says so before you apply them.
 
 [Read more about block lists](https://github.com/nulthara/filterhelm#page-behavior).
 

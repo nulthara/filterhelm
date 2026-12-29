@@ -6,6 +6,7 @@ import { defaultTargets, planCname, runPerInstance, summarizePropagation } from 
 import BulkActionBar from './BulkActionBar'
 import { api, type CNAMERecord, type CNAMERecordInput, type CNAMERow } from '../api'
 import { runBulkSequentially, summarizeBulk } from '../bulk'
+import { RESTART_WARNING_EACH, restartWarning } from '../ftlRestart'
 import { stateTag } from './DNSHostsTab'
 
 interface EverywhereValues {
@@ -108,9 +109,16 @@ export default function DNSCnamesTab() {
     const values = await form.validateFields()
     const confirmed = await modal.confirm({
       title: editing ? `Update ${editing.hostname} on ${editing.instance}?` : `Add ${values.hostname} to ${values.instance}?`,
-      content: editing
-        ? `${editing.target} → ${values.target}; TTL: ${editing.ttl ?? 'default'} → ${values.ttl ?? 'default'}${editing.hostname !== values.hostname ? `; ${editing.hostname} → ${values.hostname}` : ''}`
-        : `New record: ${values.hostname} → ${values.target}; TTL: ${values.ttl ?? 'default'}`,
+      content: (
+        <div>
+          <Typography.Paragraph>
+            {editing
+              ? `${editing.target} → ${values.target}; TTL: ${editing.ttl ?? 'default'} → ${values.ttl ?? 'default'}${editing.hostname !== values.hostname ? `; ${editing.hostname} → ${values.hostname}` : ''}`
+              : `New record: ${values.hostname} → ${values.target}; TTL: ${values.ttl ?? 'default'}`}
+          </Typography.Paragraph>
+          <Alert type="warning" showIcon message={restartWarning(values.instance, Boolean(editing))} />
+        </div>
+      ),
       okText: editing ? 'Apply change' : 'Add record',
     })
     if (!confirmed) return
@@ -162,6 +170,7 @@ export default function DNSCnamesTab() {
         <div>
           <Typography.Paragraph type="warning">Every alias listed below will be removed.</Typography.Paragraph>
           <Typography.Paragraph>Changes apply sequentially, one instance at a time.</Typography.Paragraph>
+          <Alert type="warning" showIcon message={RESTART_WARNING_EACH} />
           {targets.map((target) => (
             <div key={target.instance}>
               <Typography.Text strong>{target.instance}: {target.records.length} records</Typography.Text>
@@ -231,6 +240,7 @@ export default function DNSCnamesTab() {
       content: (
         <div>
           <Typography.Paragraph>Changes apply one instance at a time.</Typography.Paragraph>
+          <Alert type="warning" showIcon message={RESTART_WARNING_EACH} />
           {review}
         </div>
       ),
@@ -285,7 +295,12 @@ export default function DNSCnamesTab() {
             <Button size="small" type="text" icon={<EditOutlined />} aria-label={`Edit ${record.hostname} on ${instance}`} onClick={() => showEdit(instance, record)} />
             <Popconfirm
               title={`Delete ${record.hostname} from ${instance}?`}
-              description={`${record.target} ${record.hostname} will be removed.`}
+              description={
+                <>
+                  {`${record.target} ${record.hostname} will be removed.`}
+                  <div>{restartWarning(instance)}</div>
+                </>
+              }
               okText="Delete record"
               okButtonProps={{ danger: true }}
               onConfirm={() => remove(instance, record)}

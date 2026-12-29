@@ -4,6 +4,7 @@ import {
   Alert, App, Button, Card, Empty, Form, Input, InputNumber, Modal, Select, Skeleton, Space, Switch, Table, Typography,
 } from 'antd'
 import { api, type Change, type Instance, type SettingField, type SettingsValues } from '../api'
+import { restartWarning, settingsRestartDNS } from '../ftlRestart'
 import { reviewedBefore } from '../settings'
 
 const booleanValue = (value: unknown) => {
@@ -191,6 +192,9 @@ export default function SettingsPage() {
         onCancel={() => { setChanges([]); setPendingValues(undefined); setReviewed(undefined) }}
       >
         <Typography.Paragraph>Current values were read from the instance. Review every difference before applying.</Typography.Paragraph>
+        {selected && settingsRestartDNS(changes) ? (
+          <Alert className="safety-alert" type="warning" showIcon message={restartWarning(selected)} />
+        ) : null}
         <Table
           rowKey="key"
           pagination={false}

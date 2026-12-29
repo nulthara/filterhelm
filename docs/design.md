@@ -146,6 +146,7 @@ These rules are the reason the project exists. Every feature follows them.
   - **Missing.** The hostname exists on some instances but not this one.
 - Copy a record from one instance to another as a single, confirmed write.
 - Add, edit, and delete records on one selected instance.
+- CNAME confirmations warn that the write restarts DNS on that instance.
 - Edit a hostname everywhere: one dialog sets the value, and each selected instance is
   updated in turn after a reviewed diff.
 - Use one instance's value on other instances. This is the same dialog, prefilled from
@@ -182,6 +183,8 @@ These rules are the reason the project exists. Every feature follows them.
   across instances, because some, such as upstream resolvers, are legitimately
   host-specific.
 - Every change shows a diff before it is applied.
+- The confirmation warns when a change restarts DNS: upstreams, query logging, conditional
+  forwarding, or a lower privacy level.
 - Apply refuses with 409 when the instance’s values no longer match the reviewed diff.
 
 ### 5.5 Domain allow/deny overrides

@@ -1,6 +1,6 @@
 # 0056 — Warn when a CNAME or Settings write restarts DNS
 
-Status: in-progress         <!-- draft | approved | in-progress | in-review | shipped -->
+Status: in-review         <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0056-ftl-restart-warnings
 Author: Claude (architect)
 Date: 2026-12-29
