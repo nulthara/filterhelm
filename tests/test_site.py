@@ -152,6 +152,20 @@ def test_site_selector_parser_override_pinned() -> None:
     assert lock["packages"]["node_modules/postcss-selector-parser"]["version"] == version
 
 
+def test_site_svgo_chain_overrides_pinned() -> None:
+    package = json.loads((SITE / "package.json").read_text())
+    lock = json.loads((SITE / "package-lock.json").read_text())
+    minimums = {
+        "css-select": (7, 0, 0),
+        "css-what": (8, 1, 0),
+        "domutils": (4, 1, 0),
+    }
+    for name, minimum in minimums.items():
+        version = package["overrides"][name]
+        assert tuple(map(int, version.split("."))) >= minimum, name
+        assert lock["packages"][f"node_modules/{name}"]["version"] == version, name
+
+
 def test_screenshot_lightbox_markup() -> None:
     source = (SITE / "src/components/Screenshot.astro").read_text()
     for expected in ('getImage', 'full.attributes', 'class="fh-shot-zoom"', '<dialog', 'showModal', 'method="dialog"', 'aria-label'):

@@ -1,6 +1,6 @@
 # 0058 — Clear the docs site's svgo-chain advisories, refresh its Drift shot
 
-Status: in-progress         <!-- draft | approved | in-progress | in-review | shipped -->
+Status: in-review           <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0058-site-svgo-chain-override
 Author: Claude (architect)
 Date: 2026-12-29
