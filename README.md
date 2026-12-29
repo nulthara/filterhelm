@@ -5,30 +5,27 @@
 
 # FilterHelm
 
-Multiple instances. One control plane.
+See where your Pi-holes disagree, and fix it one instance at a time.
 
-[Documentation and getting started](https://filterhelm.nulthara.com).
+![Drift page comparing two instances](docs/screenshots/drift.png)
 
-FilterHelm is a self-hosted web app for managing several Pi-hole instances from one place.
-It compares DNS records, block lists, domain overrides, groups, and clients across
-instances, and changes them one instance at a time.
+I run more than one Pi-hole so DNS survives when one goes down. Keeping them
+matched was the annoying part. One minor typo and I was stuck troubleshooting for hours.
 
-FilterHelm is an independent, third-party project. It is not affiliated with or endorsed
-by Pi-hole.
+FilterHelm is a self-hosted web app that compares DNS records, block lists,
+domains, groups and clients across your Pi-holes. You choose what to change,
+and it asks before it writes. Nothing runs on a schedule.
 
-## Why this exists
+If you want your Pi-holes kept identical automatically, use
+[nebula-sync](https://github.com/lovelaze/nebula-sync). FilterHelm is for people
+who want to look first.
 
-Home and small-office networks often run two or more Pi-hole instances for redundancy.
-Those instances need the same DNS records, block lists, and settings. Existing sync tools
-copy whole configurations between instances. That can corrupt the gravity database,
-restart FTL at bad moments, or hide the differences you wanted to see.
+**Built with AI.** AI agents write the plans and the code. I decide what gets
+built and approve every merge. [How this is built](#how-this-is-built) has the
+details.
 
-FilterHelm takes a slower, safer approach:
-
-- Show differences between instances before changing anything.
-- Change one record on one instance at a time.
-- Never run gravity or restart FTL without an explicit, confirmed action.
-- Run nothing in the background.
+Requires Pi-hole v6. Not affiliated with or endorsed by Pi-hole.
+[Documentation](https://filterhelm.nulthara.com)
 
 ## Features
 
@@ -49,9 +46,6 @@ FilterHelm takes a slower, safer approach:
 
 ### Query Page
 ![Query page showing multiple Pi-hole instances](docs/screenshots/query.png)
-
-### Drift Page
-![Drift page comparing two instances](docs/screenshots/drift.png)
 
 ### Managing DNS across Pi-holes
 ![Local DNS records across instances](docs/screenshots/local-dns.png)
