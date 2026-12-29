@@ -1,6 +1,6 @@
 # 0057 — Security refresh and release 1.0.9
 
-Status: in-review         <!-- draft | approved | in-progress | in-review | shipped -->
+Status: shipped         <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0057-security-refresh-1-0-9
 Base: feature/0056-ftl-restart-warnings, or `main` once 0056 has merged
 Author: Claude (architect)
