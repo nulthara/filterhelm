@@ -92,9 +92,9 @@ Rejected:
 
    export function restartWarning(instance: string, repeated = false): string {
      const restart = repeated
-       ? `DNS on ${instance} restarts and may restart more than once.`
-       : `DNS on ${instance} restarts.`
-     return `${restart} It stops answering queries for a few seconds each time, and any blocking pause timer is cancelled.`
+       ? `DNS on ${instance} restarts and may restart more than once. It stops answering queries for a few seconds each time`
+       : `DNS on ${instance} restarts. It stops answering queries for a few seconds`
+     return `${restart}, and any blocking pause timer is cancelled.`
    }
 
    export const RESTART_WARNING_EACH =
@@ -107,7 +107,7 @@ Rejected:
    Keep the existing change text unchanged. This dialog also serves **Copy here**.
 3. In the delete `Popconfirm`, change `description` to a fragment that holds the existing
    sentence and then `restartWarning(instance)` in its own `<div>`.
-4. In `applyBulk()`, add `<Alert type="warning" showIcon message={RESTART_WARNING_EACH} />`
+4. In `applyBulk()`, add `<Alert className="safety-alert" type="warning" showIcon message={RESTART_WARNING_EACH} />`
    after the "Changes apply sequentially" paragraph.
 5. In `reviewEverywhere()`, add the same `Alert` after the "Changes apply one instance at a
    time." paragraph. The "no changes" and "blocked" paths show no warning, because they

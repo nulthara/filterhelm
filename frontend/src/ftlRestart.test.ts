@@ -37,6 +37,7 @@ describe('restartWarning', () => {
   it('names the instance and defaults to a single restart', () => {
     expect(restartWarning('office')).toContain('office')
     expect(restartWarning('office')).not.toContain('more than once')
+    expect(restartWarning('office')).not.toContain('each time')
   })
 
   it('mentions repeated restarts when requested', () => {

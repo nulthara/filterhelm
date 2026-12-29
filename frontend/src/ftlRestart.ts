@@ -12,9 +12,9 @@ export function settingsRestartDNS(changes: Change[]): boolean {
 
 export function restartWarning(instance: string, repeated = false): string {
   const restart = repeated
-    ? `DNS on ${instance} restarts and may restart more than once.`
-    : `DNS on ${instance} restarts.`
-  return `${restart} It stops answering queries for a few seconds each time, and any blocking pause timer is cancelled.`
+    ? `DNS on ${instance} restarts and may restart more than once. It stops answering queries for a few seconds each time`
+    : `DNS on ${instance} restarts. It stops answering queries for a few seconds`
+  return `${restart}, and any blocking pause timer is cancelled.`
 }
 
 export const RESTART_WARNING_EACH =

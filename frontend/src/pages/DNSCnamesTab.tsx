@@ -170,7 +170,7 @@ export default function DNSCnamesTab() {
         <div>
           <Typography.Paragraph type="warning">Every alias listed below will be removed.</Typography.Paragraph>
           <Typography.Paragraph>Changes apply sequentially, one instance at a time.</Typography.Paragraph>
-          <Alert type="warning" showIcon message={RESTART_WARNING_EACH} />
+          <Alert className="safety-alert" type="warning" showIcon message={RESTART_WARNING_EACH} />
           {targets.map((target) => (
             <div key={target.instance}>
               <Typography.Text strong>{target.instance}: {target.records.length} records</Typography.Text>
@@ -240,7 +240,7 @@ export default function DNSCnamesTab() {
       content: (
         <div>
           <Typography.Paragraph>Changes apply one instance at a time.</Typography.Paragraph>
-          <Alert type="warning" showIcon message={RESTART_WARNING_EACH} />
+          <Alert className="safety-alert" type="warning" showIcon message={RESTART_WARNING_EACH} />
           {review}
         </div>
       ),
