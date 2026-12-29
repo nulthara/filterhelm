@@ -2,8 +2,8 @@
 
 **Publisher:** Nulthara  
 **Repository:** `nulthara/filterhelm` (intended namespace)  
-**Tagline:** Multiple instances. One control plane.  
-**Positioning:** An independent, self-hosted control plane for managing multiple DNS filtering instances.
+**Tagline:** See where your Pi-holes disagree.  
+**Positioning:** An independent, self-hosted web app for comparing and managing multiple Pi-hole instances.
 
 ## Brand character
 
@@ -15,7 +15,7 @@ FilterHelm should feel **capable, calm, precise, trustworthy, and approachable**
 - Emphasize centralized administration and user ownership.
 - Avoid suggesting official Pi-hole affiliation or compatibility with platforms not yet implemented.
 - Do not describe FilterHelm as a security guarantee or imply that DNS filtering blocks every threat.
-- On the README: **FilterHelm — Multiple instances. One control plane.**
+- On the README: **See where your Pi-holes disagree, and fix it one instance at a time.**
 - Supporting description: **A self-hosted management platform for multiple DNS filtering instances.**
 - For an initial Pi-hole-focused release: **An independent, third-party management platform for Pi-hole instances. Not affiliated with or endorsed by Pi-hole.** Check the upstream trademark guidance before publishing.
 
@@ -29,7 +29,7 @@ Use `logos/filterhelm-icon.svg` for primary standalone branding. Use `logos/filt
 - Keep clear space of at least 12.5% of icon width around the standalone icon.
 - Never stretch, rotate, skew, add drop shadows, or recolor parts arbitrarily.
 - Avoid gradients, bloom, glassmorphism, or noisy textures in production artwork.
-- Do not embed the tagline inside tiny icons.
+- Do not embed the tagline in any logo or icon.
 - At 16–32 px, use the compact icon and visually verify the result.
 
 ## Color system

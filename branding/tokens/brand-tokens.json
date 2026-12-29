@@ -1,7 +1,7 @@
 {
   "name": "FilterHelm",
   "publisher": "Nulthara",
-  "tagline": "Multiple instances. One control plane.",
+  "tagline": "See where your Pi-holes disagree.",
   "colors": {
     "navy": "#0B1F3B",
     "blue": "#1E88FF",

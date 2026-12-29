@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/logos/filterhelm-horizontal-dark.svg" />
-  <img src="branding/logos/filterhelm-horizontal-light.svg" alt="FilterHelm" />
+  <img src="branding/logos/filterhelm-horizontal-light.svg" alt="FilterHelm" width="480" />
 </picture>
 
 # FilterHelm

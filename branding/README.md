@@ -1,6 +1,6 @@
 # FilterHelm Brand Kit
 
-**Multiple instances. One control plane.**
+**See where your Pi-holes disagree.**
 
 This package contains an original, minimalist vector reconstruction of the selected FilterHelm logo concept, PNG exports, color and typography tokens, and guidelines for application design and implementation.
 
