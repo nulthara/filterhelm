@@ -103,6 +103,15 @@ docker compose -f compose.ghcr.yaml exec filterhelm python -m app.auth set-passw
 Open `http://127.0.0.1:8420/` and sign in. If you rename the file to `compose.yaml`,
 you can drop `-f compose.ghcr.yaml` from the commands.
 
+### Serve under a URL path
+
+Set `FILTERHELM_BASE_PATH` to a prefix such as `/dns` or `/dns/filterhelm` and
+configure the reverse proxy to forward that prefix unchanged. A trailing slash
+is optional. Leave it unset (or set it to `/`) to keep the default root mount.
+Backend routes, static UI, middleware exemptions, and the session cookie use the
+configured prefix. The committed frontend uses relative asset and API URLs, so
+the same build works at every prefix without a frontend rebuild.
+
 ### Verify an image
 
 Each release image carries signed build provenance and an SPDX SBOM describing the

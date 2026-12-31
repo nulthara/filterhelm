@@ -5,6 +5,17 @@ from http.cookies import SimpleCookie
 from fastapi.responses import JSONResponse
 
 from app.auth import AuthManager, POLL_HEADER, SESSION_COOKIE, current_user
+from app.base_path import APP_PATH, BASE_PATH
+
+PUBLIC_PATHS = {
+    "/",
+    BASE_PATH or "/",
+    f"{BASE_PATH}/",
+    APP_PATH,
+    f"{BASE_PATH}/api/auth/login",
+    f"{BASE_PATH}/api/auth/status",
+}
+PUBLIC_PREFIX = f"{APP_PATH}/"
 
 
 class AuthenticationMiddleware:
@@ -21,7 +32,7 @@ class AuthenticationMiddleware:
             header_values.setdefault(key.decode("latin-1").lower(), []).append(value.decode("latin-1"))
         headers = {key: values[-1] for key, values in header_values.items()}
         path = scope.get("path", "")
-        public = path in {"/", "/app", "/api/auth/login", "/api/auth/status"} or path.startswith("/app/")
+        public = path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIX)
         user = None
         if self.manager.config.mode == "proxy":
             identity_values = header_values.get(self.manager.config.proxy_header.lower(), [])

@@ -3,7 +3,8 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   plugins: [react()],
-  base: '/app/',
+  // Relative URLs let one committed build run at any backend base path.
+  base: './',
   build: {
     outDir: '../app/static/ui',
     emptyOutDir: true,

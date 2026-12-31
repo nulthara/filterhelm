@@ -9,6 +9,8 @@ import time
 
 from fastapi.responses import JSONResponse
 
+from app.base_path import APP_PATH
+
 
 def _positive_int(name: str, default: int) -> int:
     raw = os.environ.get(name, str(default)).strip()
@@ -129,7 +131,11 @@ class RateLimitMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        if scope["type"] != "http" or path == "/app" or path.startswith("/app/"):
+        if (
+            scope["type"] != "http"
+            or path == APP_PATH
+            or path.startswith(f"{APP_PATH}/")
+        ):
             await self.app(scope, receive, send)
             return
         now = self.clock()

@@ -511,6 +511,11 @@ function errorDetail(detail: unknown, fallback: string): string {
   return message(detail) ?? fallback
 }
 
+// The UI is mounted at <base>/app/, so these relative URLs work at root and any prefix.
+function withBase(path: string): string {
+  return path === '/api' || path.startsWith('/api/') ? `..${path}` : path
+}
+
 async function failure(path: string, response: Response): Promise<Error> {
   let detail = `${response.status} ${response.statusText}`
   try {
@@ -531,14 +536,14 @@ export interface Download {
 }
 
 async function download(path: string, fallback: string, init?: RequestInit): Promise<Download> {
-  const response = await fetch(path, init)
+  const response = await fetch(withBase(path), init)
   if (!response.ok) throw await failure(path, response)
   const filename = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') ?? '')?.[1] ?? fallback
   return { blob: await response.blob(), filename }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(withBase(path), {
     ...init,
     headers: init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers,
   })
