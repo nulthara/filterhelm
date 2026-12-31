@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.auth import AuthManager, SESSION_COOKIE
 from app.audit import record
+from app.base_path import BASE_PATH
 
 router = APIRouter(prefix="/api/auth")
 manager = AuthManager()
@@ -46,7 +47,7 @@ def login(payload: LoginInput, request: Request, response: Response):
         secure=manager.config.cookie_secure,
         samesite="strict",
         max_age=manager.config.absolute_seconds,
-        path="/",
+        path=BASE_PATH or "/",
     )
     record("application", "login", {}, {"username": payload.username, "remote_addr": remote_addr})
     return {"user": payload.username}
@@ -56,5 +57,11 @@ def login(payload: LoginInput, request: Request, response: Response):
 def logout(request: Request, response: Response):
     username = getattr(request.state, "user", None)
     manager.delete_session(request.cookies.get(SESSION_COOKIE))
-    response.delete_cookie(SESSION_COOKIE, path="/", secure=manager.config.cookie_secure, httponly=True, samesite="strict")
+    response.delete_cookie(
+        SESSION_COOKIE,
+        path=BASE_PATH or "/",
+        secure=manager.config.cookie_secure,
+        httponly=True,
+        samesite="strict",
+    )
     record("application", "logout", {"username": username}, {})

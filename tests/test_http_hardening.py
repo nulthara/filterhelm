@@ -142,6 +142,21 @@ def test_rate_limit_excludes_application_assets():
     assert status(run_middleware(build, path="/app/assets/app.js")) == 204
 
 
+def test_rate_limit_excludes_custom_application_assets(monkeypatch):
+    monkeypatch.setattr("app.http_hardening.APP_PATH", "/dns/app")
+    limiter = None
+
+    def build(app):
+        nonlocal limiter
+        limiter = limiter or RateLimitMiddleware(app, requests=1, window_seconds=60, clock=lambda: 100.0)
+        return limiter
+
+    assert status(run_middleware(build, path="/dns/app")) == 204
+    assert status(run_middleware(build, path="/dns/app/assets/app.js")) == 204
+    assert status(run_middleware(build, path="/dns/api/test")) == 204
+    assert status(run_middleware(build, path="/dns/api/test")) == 429
+
+
 def test_trusted_host_rejects_unconfigured_host():
     messages = run_middleware(
         lambda app: TrustedHostMiddleware(app, allowed_hosts=["manager.example"], www_redirect=False),

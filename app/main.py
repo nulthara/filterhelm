@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.auth_middleware import AuthenticationMiddleware
+from app.base_path import APP_PATH, BASE_PATH
 from app.http_hardening import (
     HardeningConfig,
     RateLimitMiddleware,
@@ -35,18 +36,18 @@ app.add_middleware(AuthenticationMiddleware, manager=auth.manager)
 app.add_middleware(RequestBodyLimitMiddleware, max_bytes=hardening.max_body_bytes)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=hardening.trusted_hosts, www_redirect=False)
 app.add_middleware(SecurityHeadersMiddleware)
-app.include_router(api.router)
-app.include_router(auth.router)
-app.include_router(domains.router)
-app.include_router(groups.router)
-app.include_router(clients.router)
-app.include_router(drift.router)
-app.include_router(lookup.router)
-app.include_router(query_log.router)
-app.include_router(audit_log.router)
-app.mount("/app", StaticFiles(directory="app/static/ui", html=True), name="ui")
+app.include_router(api.router, prefix=BASE_PATH)
+app.include_router(auth.router, prefix=BASE_PATH)
+app.include_router(domains.router, prefix=BASE_PATH)
+app.include_router(groups.router, prefix=BASE_PATH)
+app.include_router(clients.router, prefix=BASE_PATH)
+app.include_router(drift.router, prefix=BASE_PATH)
+app.include_router(lookup.router, prefix=BASE_PATH)
+app.include_router(query_log.router, prefix=BASE_PATH)
+app.include_router(audit_log.router, prefix=BASE_PATH)
+app.mount(APP_PATH, StaticFiles(directory="app/static/ui", html=True), name="ui")
 
 
-@app.get("/")
+@app.get(f"{BASE_PATH}/")
 def index():
-    return RedirectResponse("/app/")
+    return RedirectResponse(f"{APP_PATH}/")
