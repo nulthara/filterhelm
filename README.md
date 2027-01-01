@@ -112,6 +112,14 @@ Backend routes, static UI, middleware exemptions, and the session cookie use the
 configured prefix. The committed frontend uses relative asset and API URLs, so
 the same build works at every prefix without a frontend rebuild.
 
+Each path segment can contain letters (`A-Z`, `a-z`), digits (`0-9`), and
+`.`, `_`, `~`, or `-`. Empty segments and the segments `.` and `..` are invalid.
+The proxy must not strip the prefix.
+
+A dedicated hostname is safer. Other apps on the same hostname over the same
+scheme and port share FilterHelm's browser origin. A compromised app could
+act as a signed-in FilterHelm user. The HSTS header applies to the whole hostname.
+
 ### Verify an image
 
 Each release image carries signed build provenance and an SPDX SBOM describing the

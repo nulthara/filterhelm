@@ -171,6 +171,11 @@ The workflow only updates this checkout. It never creates it.
 
 ## 4. Install the container units
 
+Before setting `FILTERHELM_BASE_PATH` in this deployment, edit both health probes.
+The redeploy script (`deploy/filterhelm-redeploy`) and the workflow
+(`.gitea/workflows/deploy.yml`) both check `/api/auth/status` at the root.
+Unless both probes include the prefix, deploys will report failure and roll back.
+
 Install the environment file, data directory, Quadlet, and redeploy script:
 
 ```bash

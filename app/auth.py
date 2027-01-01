@@ -10,6 +10,7 @@ import os
 import secrets
 import sqlite3
 import time
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,8 +22,21 @@ from app.config import DATA_DIR, _ensure_data_dir
 
 AUTH_DB = DATA_DIR / "auth.db"
 SESSION_COOKIE = "filterhelm_session"
+MAX_SESSION_TOKENS = 8
 POLL_HEADER = "x-filterhelm-poll"
 current_user: ContextVar[str | None] = ContextVar("current_user", default=None)
+
+
+def session_tokens(cookie_headers: Iterable[str]) -> list[str]:
+    tokens: list[str] = []
+    for header in cookie_headers:
+        for cookie in header.split(";"):
+            name, _, value = cookie.strip().partition("=")
+            if name == SESSION_COOKIE and value and value not in tokens:
+                tokens.append(value)
+                if len(tokens) == MAX_SESSION_TOKENS:
+                    return tokens
+    return tokens
 
 
 def _env_bool(name: str, default: bool) -> bool:

@@ -1,8 +1,11 @@
 import asyncio
 import sqlite3
 
-from app.auth import AuthConfig, AuthManager
+from fastapi import Request, Response
+
+from app.auth import AuthConfig, AuthManager, session_tokens
 from app.auth_middleware import AuthenticationMiddleware
+from app.routes import auth
 
 
 def local_manager(tmp_path):
@@ -252,3 +255,41 @@ def test_instance_count_route_requires_authentication(tmp_path) -> None:
 
 def test_update_route_requires_authentication(tmp_path) -> None:
     assert middleware_status(local_manager(tmp_path), '/api/update') == 401
+
+
+def test_session_tokens_returns_each_distinct_value_in_order():
+    headers = [
+        "other=x; filterhelm_session=first; filterhelm_session=; old_filterhelm_session=x",
+        "filterhelm_session=second; filterhelm_session=first",
+    ]
+    assert session_tokens(headers) == ["first", "second"]
+    assert session_tokens([f"filterhelm_session={i}" for i in range(10)]) == [
+        str(i) for i in range(8)
+    ]
+
+
+def test_authentication_middleware_accepts_any_valid_session_cookie(tmp_path):
+    manager = local_manager(tmp_path)
+    valid = f"filterhelm_session={manager.create_session('admin')}"
+    stale = "filterhelm_session=stale"
+
+    assert middleware_status(manager, "/api/version", [("cookie", f"{valid}; {stale}")]) == 204
+    assert middleware_status(manager, "/api/version", [("cookie", f"{stale}; {valid}")]) == 204
+    assert middleware_status(manager, "/api/version", [("cookie", valid), ("cookie", stale)]) == 204
+    assert middleware_status(
+        manager, "/api/version", [("cookie", f"{stale}; filterhelm_session=expired")]
+    ) == 401
+
+
+def test_logout_revokes_every_session_cookie(tmp_path, monkeypatch):
+    manager = local_manager(tmp_path)
+    monkeypatch.setattr(auth, "manager", manager)
+    monkeypatch.setattr(auth, "record", lambda *args: None)
+    tokens = [manager.create_session("admin") for _ in range(2)]
+    headers = [(b"cookie", f"filterhelm_session={token}".encode()) for token in tokens]
+    request = Request({"type": "http", "headers": headers})
+
+    auth.logout(request, Response())
+
+    for token in tokens:
+        assert manager.session_user(token) is None

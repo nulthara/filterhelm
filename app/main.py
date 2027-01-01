@@ -45,9 +45,15 @@ app.include_router(drift.router, prefix=BASE_PATH)
 app.include_router(lookup.router, prefix=BASE_PATH)
 app.include_router(query_log.router, prefix=BASE_PATH)
 app.include_router(audit_log.router, prefix=BASE_PATH)
-app.mount(APP_PATH, StaticFiles(directory="app/static/ui", html=True), name="ui")
 
 
 @app.get(f"{BASE_PATH}/")
 def index():
     return RedirectResponse(f"{APP_PATH}/")
+
+
+if BASE_PATH:
+    app.add_api_route(BASE_PATH, index, methods=["GET", "HEAD"], include_in_schema=False)
+
+app.add_api_route(APP_PATH, index, methods=["GET", "HEAD"], include_in_schema=False)
+app.mount(APP_PATH, StaticFiles(directory="app/static/ui", html=True), name="ui")

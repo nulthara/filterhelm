@@ -504,6 +504,9 @@ DropCapability=ALL
 - The container listens on `0.0.0.0:8420`. A reverse proxy on the private network handles
   TLS and is the only client that should reach it.
 - `Network=host` keeps that listening setup and preserves real client addresses.
+- `FILTERHELM_BASE_PATH` mounts the UI and API under a prefix such as `/dns`.
+  The proxy must preserve it. Apps on the same scheme, hostname, and port share
+  a browser origin, so a dedicated hostname is safer.
 - The app writes only to `/data`. The rest of the container filesystem is read-only.
 
 [deploy.md](deploy.md) covers bootstrap, cutover, and rollback.

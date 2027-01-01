@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from http.cookies import SimpleCookie
-
 from fastapi.responses import JSONResponse
 
-from app.auth import AuthManager, POLL_HEADER, SESSION_COOKIE, current_user
+from app.auth import AuthManager, POLL_HEADER, current_user, session_tokens
 from app.base_path import APP_PATH, BASE_PATH
 
 PUBLIC_PATHS = {
@@ -40,12 +38,11 @@ class AuthenticationMiddleware:
             remote_addr = client[0] if client else ""
             user = self.manager.proxy_user(headers, remote_addr) if len(identity_values) == 1 else None
         else:
-            cookies = SimpleCookie(headers.get("cookie", ""))
-            morsel = cookies.get(SESSION_COOKIE)
             is_poll = headers.get(POLL_HEADER, "") == "1"
-            user = self.manager.session_user(
-                morsel.value if morsel else None, refresh_last_seen=not is_poll
-            )
+            for token in session_tokens(header_values.get("cookie", [])):
+                user = self.manager.session_user(token, refresh_last_seen=not is_poll)
+                if user is not None:
+                    break
         if user is None and not public:
             response = JSONResponse(status_code=401, content={"detail": "Authentication required"})
             await response(scope, receive, send)

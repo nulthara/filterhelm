@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 
 def _from_environment() -> str:
@@ -11,17 +12,12 @@ def _from_environment() -> str:
     if not raw.startswith("/"):
         raise RuntimeError("FILTERHELM_BASE_PATH must start with '/'")
     path = raw.rstrip("/")
-    if (
-        not path
-        or "%" in path
-        or "//" in path
-        or any(char in path for char in "?#\\")
-        or any(char.isspace() for char in path)
-        or any(segment in {".", ".."} for segment in path.split("/"))
+    if not re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)+", path) or any(
+        segment in {".", ".."} for segment in path.split("/")
     ):
         raise RuntimeError(
-            "FILTERHELM_BASE_PATH must be a normalized URL path without "
-            "percent-encoding, query, fragment, whitespace, or '.'/'..' segments"
+            "FILTERHELM_BASE_PATH segments must contain only A-Z, a-z, 0-9, '.', '_', '~', "
+            "or '-' and cannot be '.' or '..'"
         )
     return path
 

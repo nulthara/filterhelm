@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from app.auth import AuthManager, SESSION_COOKIE
+from app.auth import AuthManager, SESSION_COOKIE, session_tokens
 from app.audit import record
 from app.base_path import BASE_PATH
 
@@ -56,7 +56,8 @@ def login(payload: LoginInput, request: Request, response: Response):
 @router.post("/logout", status_code=204)
 def logout(request: Request, response: Response):
     username = getattr(request.state, "user", None)
-    manager.delete_session(request.cookies.get(SESSION_COOKIE))
+    for token in session_tokens(request.headers.getlist("cookie")):
+        manager.delete_session(token)
     response.delete_cookie(
         SESSION_COOKIE,
         path=BASE_PATH or "/",
