@@ -86,13 +86,13 @@ Podman Quadlet: pushes to `main` deploy automatically. See [deploy.md](deploy.md
 
 ## Downgrade
 
-Restore the backup taken before the upgrade, then run the older version. A newer version
-may change the data files in ways an older version cannot read.
-
-Version 1.0.9 cannot read `instances.yml` once any instance has a `credential_id`.
-To roll back, restore the pre-upgrade data directory or remove the `credential_id`
-lines and re-enter the affected passwords.
+Restore the data directory from the backup taken before the upgrade, then run the older
+version. Do not edit `credential_id` by hand. Removing it can pair a new URL with an old
+password. If the host uses an OS keyring, you may need to enter the app passwords again
+because the keyring is outside the data directory.
 
 ## Version notes
 
-No release so far needs manual upgrade steps.
+**1.1.0** — If the host has used both an OS keyring and `secrets.yml`, enter each
+instance’s app password once after the upgrade. Hosts that have never had a keyring
+need no extra steps.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -181,7 +182,8 @@ class CredentialStore:
         if self._keyring is not None:
             try:
                 password = self._keyring.get_password(self.SERVICE_NAME, instance_name)
-                if password is not None:
+                # A legacy file entry may belong to an earlier URL.
+                if password is not None or not re.search(r":[0-9a-f]{32}\Z", instance_name):
                     return password
             except Exception:
                 pass

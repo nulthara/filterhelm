@@ -145,9 +145,26 @@ def test_old_password_stays_unused_after_keyring_recovery(stub_keyring, monkeypa
 
 def test_credential_get_checks_file_when_keyring_has_no_entry(stub_keyring):
     store = config.CredentialStore()
-    store._save_fallback({"pi": "saved"})
+    key = "pi:" + "0123456789abcdef" * 2
+    store._save_fallback({"pi": "old", key: "saved"})
     stub_keyring.get_password.return_value = None
-    assert store.get("pi") == "saved"
+    assert store.get(key) == "saved"
+    assert store.get("pi") is None
+
+
+def test_stale_file_password_stays_unused_after_upgrade(stub_keyring, monkeypatch):
+    from app.routes import api
+
+    stub_keyring.get_password.return_value = None
+    store = config.CredentialStore()
+    store._save_fallback({"pi": "old"})
+    config.save_instances([config.Instance("pi", "http://new-host")])
+    monkeypatch.setattr(api, "credentials", store)
+    client = Mock()
+    monkeypatch.setattr(api, "PiholeClient", client)
+
+    assert api.instance_test("pi")["detail"] == "No credential stored"
+    client.assert_not_called()
 
 
 @pytest.mark.parametrize("result", ["secret", RuntimeError("private read error"), None])
