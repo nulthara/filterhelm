@@ -93,6 +93,16 @@ because the keyring is outside the data directory.
 
 ## Version notes
 
-**1.1.0** — If the host has used both an OS keyring and `secrets.yml`, enter each
-instance’s app password once after the upgrade. Hosts that have never had a keyring
-need no extra steps.
+**1.1.0** — Hosts that have never had an OS keyring need no extra steps.
+
+If the host has used both a keyring and `secrets.yml`, one of them may hold an old
+password for an instance that has moved:
+
+1. Stop FilterHelm and back up the data directory.
+2. If the keyring holds the current password for every instance, move `secrets.yml` out
+   of the data directory. FilterHelm then cannot fall back to an old password if the
+   keyring fails.
+3. Upgrade, then enter each instance's app password once.
+
+Step 3 alone is not enough. Opening the Instances page tests each connection, so an old
+password can be sent before you replace it.
