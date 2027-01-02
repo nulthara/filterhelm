@@ -191,12 +191,15 @@ class CredentialStore:
         if self._keyring is not None:
             try:
                 self._keyring.set_password(self.SERVICE_NAME, instance_name, password)
-                return
+                if self._keyring.get_password(self.SERVICE_NAME, instance_name) == password:
+                    return
             except Exception:
                 pass
         secrets = self._load_fallback()
         secrets[instance_name] = password
         self._save_fallback(secrets)
+        if self.get(instance_name) != password:
+            raise CredentialStoreError("Could not verify credential storage")
 
     def delete(self, instance_name: str) -> None:
         secrets = self._load_fallback()

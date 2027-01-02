@@ -3718,3 +3718,26 @@ def test_credential_id_is_not_exposed(monkeypatch):
     assert not store.values
     for value in ("credential_id", credential_id, "replacement"):
         assert value not in repr((added, edited, listed, audit.call_args_list))
+
+
+@pytest.mark.parametrize("action", ["instance_update", "instance_delete"])
+def test_audit_redacts_an_invalid_stored_url(monkeypatch, action):
+    instances, _ = setup_api(monkeypatch)
+    url = "http://private-user:private-password@pihole1/?token=private-token"
+    original = Instance("pihole1", url)
+    instances[:] = [original]
+    audit = Mock()
+    monkeypatch.setattr(api, "record", audit)
+
+    if action == "instance_update":
+        _move_instance("PATCH")
+    else:
+        api.instance_delete(original.name)
+
+    audit.assert_called_once()
+    _, actual_action, before, _ = audit.call_args.args
+    assert actual_action == action
+    assert before["base_url"] == "[invalid URL]"
+    assert original.base_url == url
+    for marker in ("private-user", "private-password", "private-token"):
+        assert marker not in repr(audit.call_args)

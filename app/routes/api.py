@@ -765,7 +765,11 @@ def instance_save(payload: InstanceInput):
 
 
 def _instance_audit_fields(instance: Instance) -> dict[str, Any]:
-    return {"base_url": instance.base_url, "notes": instance.notes, "verify_ssl": instance.verify_ssl}
+    try:
+        base_url = normalize_instance_url(instance.base_url)
+    except URLPolicyError:
+        base_url = "[invalid URL]"
+    return {"base_url": base_url, "notes": instance.notes, "verify_ssl": instance.verify_ssl}
 
 
 def _cleanup_credential(key: str) -> None:

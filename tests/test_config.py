@@ -1,8 +1,10 @@
 import threading
+from itertools import product
 from unittest.mock import Mock
 
 import pytest
 import yaml
+from fastapi import HTTPException
 
 from app import config
 
@@ -160,3 +162,99 @@ def test_credential_delete_reports_a_password_it_could_not_remove(stub_keyring, 
             store.delete("pi")
         assert "private" not in str(caught.value)
     assert "pi" not in store._load_fallback()
+
+
+def test_rotation_with_silent_keyring_keeps_a_password(stub_keyring, monkeypatch):
+    from app.routes import api
+
+    stub_keyring.get_password.return_value = None
+    stub_keyring.set_password.return_value = None
+    stub_keyring.delete_password.side_effect = None
+    stub_keyring.delete_password.return_value = None
+    store = config.CredentialStore()
+    store._save_fallback({"pi": "old"})
+    config.save_instances([config.Instance("pi", "http://first")])
+    monkeypatch.setattr(api, "credentials", store)
+    monkeypatch.setattr(api, "resolve_instance_destination", lambda url: url)
+    monkeypatch.setattr(api, "record", Mock())
+
+    api.instance_update("pi", api.InstanceUpdate(base_url="http://first", app_password="new"))
+    saved = config.load_instances()[0]
+    assert store.get(saved.credential_key) == "new"
+    assert store._load_fallback() == {saved.credential_key: "new"}
+
+
+def test_credential_set_raises_when_nothing_was_stored(stub_keyring, monkeypatch):
+    stub_keyring.get_password.return_value = None
+    store = config.CredentialStore()
+    monkeypatch.setattr(store, "_save_fallback", Mock(return_value=None))
+    with pytest.raises(config.CredentialStoreError) as caught:
+        store.set("pi", "private-password")
+    assert str(caught.value) == "Could not verify credential storage"
+
+
+_KEYRING_FAULTS = [None, *product(("work", "raise", "noop"), repeat=3)]
+
+
+@pytest.mark.parametrize("initial", ["present", "absent"])
+@pytest.mark.parametrize("fault", _KEYRING_FAULTS, ids=lambda modes: "-".join(modes) if modes else "absent")
+@pytest.mark.parametrize("save_fails", [False, True], ids=["save", "fail"])
+def test_keyring_faults_never_mix_or_lose_passwords(stub_keyring, monkeypatch, initial, fault, save_fails):
+    from app.routes import api
+
+    entries = {}
+
+    def operation(mode, work):
+        def run(service, key, *args):
+            if mode == "raise":
+                raise RuntimeError("keyring unavailable")
+            if mode == "work":
+                return work(key, *args)
+            return None
+        return run
+
+    working = ("work", "work", "work")
+
+    def restart(modes):
+        if modes is not None:
+            get, write, delete = modes
+            stub_keyring.get_password.side_effect = operation(get, entries.get)
+            stub_keyring.set_password.side_effect = operation(write, entries.__setitem__)
+            stub_keyring.delete_password.side_effect = operation(delete, lambda key: entries.pop(key, None))
+        backend = stub_keyring if modes is not None else None
+        monkeypatch.setattr(config.CredentialStore, "_try_keyring", staticmethod(lambda: backend))
+        monkeypatch.setattr(api, "credentials", config.CredentialStore())
+
+    case = f"initial={initial}, (get,set,delete)={fault}, save_fails={save_fails}"
+    monkeypatch.setattr(api, "resolve_instance_destination", lambda url: url)
+    monkeypatch.setattr(api, "record", Mock())
+    restart(working if initial == "present" else None)
+    api.instance_save(api.InstanceInput(name="pi", base_url="http://first", app_password="old"))
+    restart(fault)
+    update = api.InstanceUpdate(base_url="http://second", app_password="new")
+    if save_fails:
+        with monkeypatch.context() as failure:
+            failure.setattr(api, "save_instances", Mock(side_effect=OSError("write failed")))
+            with pytest.raises(HTTPException) as caught:
+                api.instance_update("pi", update)
+            assert caught.value.status_code == 503, case
+            assert caught.value.detail == "The instance could not be saved; nothing was changed", case
+    else:
+        api.instance_update("pi", update)
+
+    for phase in ("during fault", "after restart"):
+        if phase == "after restart":
+            restart(working)
+        context = f"{case}, {phase}"
+        saved = config.load_instances()
+        assert len(saved) == 1, context
+        instance = saved[0]
+        password = api.credentials.get(instance.credential_key)
+        if save_fails:
+            assert instance.base_url == "http://first", context
+            assert password in ("old", None), context
+            if phase == "after restart":
+                assert password == "old", context
+        else:
+            assert instance.base_url == "http://second", context
+            assert password == "new", context
