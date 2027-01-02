@@ -37,6 +37,8 @@ from reading the code.
 | S13 | Medium | The first S11 fix deletes the old password before it saves the instance, so a failed save loses a working password. | An edit and a removal with a failed instance write both left `No credential stored` |
 | S14 | Medium | The third adversarial review found that a keyring which accepts a write without storing it loses the password. The save is reported as successful, and the old password is then removed. | A sweep of 112 fault combinations lost the password this way in 30 of them. None sent a wrong password |
 | S15 | Low | Audit entries copy a stored URL as it is. An old or hand-edited `instances.yml` can hold a URL with a password in it. | Updating and removing such an instance both wrote the password to `audit.log` |
+| S16 | Medium | The fourth adversarial review found that Step 16 made `get()` check `secrets.yml` when a working keyring has no entry. For an instance from 1.0.9, that file can hold the password of an earlier address. | With a stale file entry and a lost keyring entry, 1.0.9 sent nothing and this branch sent the old password to the new host |
+| S17 | Medium | The rollback note says to remove the `credential_id` lines. That keeps the new URL and brings back the password stored under the name. | After a move during a keyring outage and that rollback, 1.0.9 sent the old password to the new host |
 
 ### Areas reviewed with no change needed
 
@@ -57,7 +59,7 @@ from reading the code.
 ## Scope
 
 In:
-- Fixes for S1 to S15.
+- Fixes for S1 to S17.
 - Docs that describe the new behavior.
 - App version 1.0.9 → 1.1.0, because this release also carries the base path feature.
 - Rebuilt `app/static/ui/`.
@@ -114,8 +116,14 @@ Instances saved by 1.0.9 have no ID. They keep using the password stored under t
 someone enters a password for them. No migration runs.
 
 **Rollback cost.** Version 1.0.9 cannot read `instances.yml` once an instance has a
-`credential_id`. Rolling back needs those lines removed and the passwords entered again, or a
-restored copy of the data directory.
+`credential_id`. Rolling back needs the data directory from before the upgrade. Removing the
+`credential_id` lines is not safe, because it pairs the new URL with the older password.
+
+**Known limit.** Version 1.0.9 can leave an old password in `secrets.yml` when a host gains a
+keyring and an instance then moves. If the keyring later fails or is missing, both versions read
+that old password for an instance with no ID. The app cannot tell it from a valid one, because a
+headless host also has only the file. Entering the password once in 1.1.0 gives the instance an ID
+and removes the risk. Hosts that never had a keyring are not affected.
 
 Rejected:
 - **Passwords stored by name, with a lock and a verified delete.** This was the first S11 fix. It
@@ -271,6 +279,18 @@ This plan describes unpatched issues in 1.0.9. Do not push it to GitHub before t
 21. **`app/routes/api.py`, S15.** `_instance_audit_fields()` passes the URL through
     `normalize_instance_url()`. On `URLPolicyError` it records `[invalid URL]`. The stored URL and
     the API responses do not change.
+22. **`app/config.py`, S16.** In `CredentialStore.get()`, fall through to `secrets.yml` after a
+    keyring read of `None` only when the key ends in `:` and 32 lowercase hex characters. For any
+    other key, return `None`, as 1.0.9 does. A keyring read that raises still falls through for
+    every key. This replaces the `get()` rule in Step 16.
+23. **`docs/upgrade-and-backup.md`, S17.**
+    - Downgrade: remove the advice to delete the `credential_id` lines. Say to restore the data
+      directory from before the upgrade, and not to edit `credential_id` by hand. Say that a host
+      with an OS keyring may need its passwords entered again, because the keyring is not in the
+      data directory.
+    - Version notes: for 1.1.0, say that a host which has used both an OS keyring and `secrets.yml`
+      should have each instance's app password entered once after the upgrade. Hosts that never
+      had a keyring need no steps.
 
 Step 12 needs `registry.npmjs.org`. If the network fails, stop and report.
 
@@ -372,7 +392,11 @@ There is no new environment variable and no database schema change. `GET /api/ve
 - `test_credential_id_round_trips` — the ID survives a save and load, and is not written when empty.
 - `test_old_password_stays_unused_after_keyring_recovery` — save with a stub keyring, move the
   instance with no keyring, then restart with the keyring. The new password is used.
-- `test_credential_get_checks_file_when_keyring_has_no_entry`.
+- `test_credential_get_checks_file_when_keyring_has_no_entry` — a key with an ID reads the file. A
+  plain name does not.
+- `test_stale_file_password_stays_unused_after_upgrade` — an instance with no ID has a new URL, an
+  old password in `secrets.yml`, and no keyring entry. With a working keyring, its connection test
+  reports `No credential stored` and builds no client.
 - `test_rotation_with_silent_keyring_keeps_a_password` — start with a password in `secrets.yml` and
   a keyring whose operations all do nothing. The new password is readable after a rotation.
 - `test_credential_set_raises_when_nothing_was_stored` — neither store returns the password.
