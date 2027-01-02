@@ -122,8 +122,15 @@ someone enters a password for them. No migration runs.
 **Known limit.** Version 1.0.9 can leave an old password in `secrets.yml` when a host gains a
 keyring and an instance then moves. If the keyring later fails or is missing, both versions read
 that old password for an instance with no ID. The app cannot tell it from a valid one, because a
-headless host also has only the file. Entering the password once in 1.1.0 gives the instance an ID
-and removes the risk. Hosts that never had a keyring are not affected.
+headless host also has only the file. The reverse also happens: after a move during a keyring
+outage, the keyring holds the old password and is read first. Version 1.0.9 does the same in both
+cases. Entering the password once in 1.1.0 gives the instance an ID and stops later sends, but
+listing the instances first can still send the old password. The upgrade guide says to move a stale
+`secrets.yml` away before the upgrade. Hosts that never had a keyring are not affected.
+
+**Follow-up.** Plan 0061 will cover instances with no ID: conflicting stores, a prompt to enter the
+password again, and the ID check in `get()`, which goes by the shape of the key. It will also cover
+the other low-severity findings from the final review.
 
 Rejected:
 - **Passwords stored by name, with a lock and a verified delete.** This was the first S11 fix. It
@@ -288,9 +295,9 @@ This plan describes unpatched issues in 1.0.9. Do not push it to GitHub before t
       directory from before the upgrade, and not to edit `credential_id` by hand. Say that a host
       with an OS keyring may need its passwords entered again, because the keyring is not in the
       data directory.
-    - Version notes: for 1.1.0, say that a host which has used both an OS keyring and `secrets.yml`
-      should have each instance's app password entered once after the upgrade. Hosts that never
-      had a keyring need no steps.
+    - Version notes: for 1.1.0, give the steps for a host which has used both an OS keyring and
+      `secrets.yml`: back up, move a stale `secrets.yml` away, upgrade, and enter each app password
+      once. Hosts that never had a keyring need no steps.
 
 Step 12 needs `registry.npmjs.org`. If the network fails, stop and report.
 
