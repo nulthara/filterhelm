@@ -1,6 +1,6 @@
 # 0059 — Serve FilterHelm under a configurable URL path
 
-Status: in-review          <!-- draft | approved | in-progress | in-review | shipped -->
+Status: shipped          <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0059-configurable-base-path
 Author: Claude (architect)
 Date: 2027-01-01

@@ -1,6 +1,6 @@
 # 0060 — Security review fixes and release 1.1.0
 
-Status: in-review          <!-- draft | approved | in-progress | in-review | shipped -->
+Status: shipped          <!-- draft | approved | in-progress | in-review | shipped -->
 Branch: feature/0060-security-review-1-1-0
 Base: feature/0059-configurable-base-path, or `main` once 0059 has merged
 Author: Claude (architect)
