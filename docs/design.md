@@ -408,7 +408,7 @@ changed with `FILTERHELM_DATA`.
 
 | File | Contents |
 | --- | --- |
-| `instances.yml` | Instance names, URLs, and other non-secret metadata |
+| `instances.yml` | Instance names, URLs, and the non-secret ID of each stored password |
 | `secrets.yml` | Instance passwords, only when no OS keyring is available (mode `0600`) |
 | `pending-gravity.yml` | Instances with block-list changes awaiting a gravity update |
 | `auth.db` | FilterHelm user accounts and sessions |

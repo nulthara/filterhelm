@@ -1,10 +1,8 @@
 import threading
-from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
 import yaml
-from fastapi import HTTPException
 
 from app import config
 
@@ -97,19 +95,6 @@ def test_load_instances_tolerates_noncanonical_urls(monkeypatch, tmp_path):
     ]
 
 
-def test_password_for_requires_matching_destination():
-    instance = config.Instance("pihole1", "http://pihole1")
-    store = Mock()
-    store.get.return_value = "secret"
-    saved = [replace(instance, notes="Updated")]
-    assert config.password_for(instance, saved.copy, store) == "secret"
-    assert config.password_for(replace(instance, base_url="http://pihole2"), saved.copy, store) is None
-    assert config.password_for(replace(instance, verify_ssl=False), saved.copy, store) is None
-    saved.clear()
-    assert config.password_for(instance, saved.copy, store) is None
-    store.get.assert_called_once_with("pihole1")
-
-
 @pytest.fixture
 def stub_keyring(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
@@ -121,36 +106,57 @@ def stub_keyring(monkeypatch, tmp_path):
     return keyring
 
 
-def test_credential_delete_reports_a_password_it_could_not_remove(stub_keyring):
-    store = config.CredentialStore()
-    stub_keyring.get_password.return_value = "secret"
-    with pytest.raises(config.CredentialStoreError):
-        store.delete("pihole1")
-    stub_keyring.get_password.return_value = None
-    store.delete("pihole1")
+def test_credential_id_round_trips(stub_keyring):
+    instances = [
+        config.Instance("first", "http://first", credential_id="f" * 32),
+        config.Instance("second", "http://second"),
+    ]
+    config.save_instances(instances)
+    assert config.load_instances() == instances
+    raw = yaml.safe_load(config.INSTANCES_FILE.read_text())
+    assert raw[0]["credential_id"] == "f" * 32
+    assert "credential_id" not in raw[1]
 
 
-def test_credential_delete_fails_closed_when_keyring_is_unreadable(stub_keyring, monkeypatch, caplog):
+def test_old_password_stays_unused_after_keyring_recovery(stub_keyring, monkeypatch):
     from app.routes import api
 
-    store = config.CredentialStore()
-    stub_keyring.get_password.side_effect = RuntimeError("private read error")
-    with pytest.raises(config.CredentialStoreError):
-        store.delete("pihole1")
-
-    original = config.Instance("pihole1", "http://pihole1")
-    config.save_instances([original])
-    monkeypatch.setattr(api, "credentials", store)
-    monkeypatch.setattr(api, "resolve_instance_destination", lambda value: value)
+    entries = {}
+    stub_keyring.set_password.side_effect = lambda service, key, value: entries.update({key: value})
+    stub_keyring.get_password.side_effect = lambda service, key: entries.get(key)
+    monkeypatch.setattr(api, "credentials", config.CredentialStore())
+    monkeypatch.setattr(api, "resolve_instance_destination", lambda url: url)
     monkeypatch.setattr(api, "record", Mock())
-    with pytest.raises(HTTPException) as caught:
-        api.instance_update(original.name, api.InstanceUpdate(base_url="http://pihole2", app_password="replacement"))
-    assert caught.value.status_code == 503
-    assert caught.value.detail == "Could not clear the stored app password; the instance was not changed"
-    assert "private" not in caplog.text
-    api.record.assert_not_called()
+    api.instance_save(api.InstanceInput(name="pi", base_url="http://first", app_password="old"))
+    old = config.load_instances()[0]
+    with monkeypatch.context() as outage:
+        outage.setattr(config.CredentialStore, "_try_keyring", staticmethod(lambda: None))
+        outage.setattr(api, "credentials", config.CredentialStore())
+        api.instance_update("pi", api.InstanceUpdate(base_url="http://second", app_password="new"))
+    monkeypatch.setattr(api, "credentials", config.CredentialStore())
+    client = Mock()
+    monkeypatch.setattr(api, "PiholeClient", client)
+    assert entries == {old.credential_key: "old"}
+    api._client(config.load_instances()[0])
+    client.assert_called_once_with("http://second", "new", verify_ssl=True)
 
-    stub_keyring.get_password.side_effect = None
-    stub_keyring.get_password.return_value = "secret"
-    assert config.load_instances() == [original]
-    assert config.password_for(original, config.load_instances, store) == "secret"
+
+def test_credential_get_checks_file_when_keyring_has_no_entry(stub_keyring):
+    store = config.CredentialStore()
+    store._save_fallback({"pi": "saved"})
+    stub_keyring.get_password.return_value = None
+    assert store.get("pi") == "saved"
+
+
+@pytest.mark.parametrize("result", ["secret", RuntimeError("private read error"), None])
+def test_credential_delete_reports_a_password_it_could_not_remove(stub_keyring, result):
+    store = config.CredentialStore()
+    store._save_fallback({"pi": "saved"})
+    stub_keyring.get_password.side_effect = [result]
+    if result is None:
+        store.delete("pi")
+    else:
+        with pytest.raises(config.CredentialStoreError) as caught:
+            store.delete("pi")
+        assert "private" not in str(caught.value)
+    assert "pi" not in store._load_fallback()

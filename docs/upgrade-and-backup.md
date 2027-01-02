@@ -89,6 +89,10 @@ Podman Quadlet: pushes to `main` deploy automatically. See [deploy.md](deploy.md
 Restore the backup taken before the upgrade, then run the older version. A newer version
 may change the data files in ways an older version cannot read.
 
+Version 1.0.9 cannot read `instances.yml` once any instance has a `credential_id`.
+To roll back, restore the pre-upgrade data directory or remove the `credential_id`
+lines and re-enter the affected passwords.
+
 ## Version notes
 
 No release so far needs manual upgrade steps.

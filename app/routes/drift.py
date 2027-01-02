@@ -8,7 +8,7 @@ from typing import Any, Callable, TypeVar
 
 from fastapi import APIRouter, HTTPException
 
-from app.config import CredentialStore, Instance, load_instances, password_for
+from app.config import CredentialStore, Instance, load_instances
 from app.pihole_client import PiholeAPIError, PiholeClient
 from app.routes.api import _parse_dns_cnames, _parse_dns_hosts
 from app.settings_fields import MANAGED_FIELDS, display_setting, get_setting
@@ -35,7 +35,7 @@ def _fanout(items: list[_Item], worker: Callable[[_Item], _Result]) -> list[_Res
 
 
 def _client(instance: Instance) -> PiholeClient:
-    password = password_for(instance, load_instances, credentials)
+    password = credentials.get(instance.credential_key)
     if not password:
         raise HTTPException(status_code=409, detail="No credential stored")
     return PiholeClient(instance.base_url, password, verify_ssl=instance.verify_ssl)

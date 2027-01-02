@@ -8,7 +8,7 @@ from typing import Any, Callable, Literal, TypeVar
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from app.config import CredentialStore, Instance, load_instances, password_for
+from app.config import CredentialStore, Instance, load_instances
 from app.pihole_client import Domain, GravityMatch, PiholeAPIError, PiholeClient, SearchResult
 
 router = APIRouter(prefix="/api")
@@ -27,7 +27,7 @@ def _fanout(items: list[_Item], worker: Callable[[_Item], _Result]) -> list[_Res
 
 
 def _client(instance: Instance) -> PiholeClient:
-    password = password_for(instance, load_instances, credentials)
+    password = credentials.get(instance.credential_key)
     if not password:
         raise HTTPException(status_code=409, detail="No credential stored")
     return PiholeClient(instance.base_url, password, verify_ssl=instance.verify_ssl)

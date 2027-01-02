@@ -14,6 +14,7 @@ import ipaddress
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from typing import Annotated, Any, Callable, Literal, NoReturn, TypeVar
@@ -34,7 +35,6 @@ from app.config import (
     load_pending_gravity,
     mark_gravity_pending,
     instances_mutation,
-    password_for,
     save_instances,
 )
 from app.pihole_client import Adlist, DatabaseInfo, FtlAction, FtlInfo, PiholeActionUnconfirmedError, PiholeAPIError, PiholeClient, SensorsInfo, SystemInfo, group_ids_for_names
@@ -477,7 +477,7 @@ def _health_info(system: SystemInfo | None, ftl: FtlInfo, database: DatabaseInfo
 def _connection(instance: Instance, *, health: bool = False) -> tuple[
     Literal["success", "warning", "error"], str, dict[str, Any] | None, dict[str, Any] | None,
 ]:
-    password = password_for(instance, load_instances, credentials)
+    password = credentials.get(instance.credential_key)
     if not password:
         return "warning", "No credential stored", None, None
     try:
@@ -519,7 +519,7 @@ def _connection(instance: Instance, *, health: bool = False) -> tuple[
 
 
 def _client(instance: Instance) -> PiholeClient:
-    password = password_for(instance, load_instances, credentials)
+    password = credentials.get(instance.credential_key)
     if not password:
         raise HTTPException(status_code=409, detail="No credential stored")
     return PiholeClient(instance.base_url, password, verify_ssl=instance.verify_ssl)
@@ -768,56 +768,66 @@ def _instance_audit_fields(instance: Instance) -> dict[str, Any]:
     return {"base_url": instance.base_url, "notes": instance.notes, "verify_ssl": instance.verify_ssl}
 
 
+def _cleanup_credential(key: str) -> None:
+    try:
+        credentials.delete(key)
+    except Exception as exc:
+        logger.warning("Could not remove instance password (%s)", type(exc).__name__)
+
+
 def _save_with_password(
     instances: list[Instance], previous: Instance | None, instance: Instance, password: str | None
 ) -> None:
-    """Caller holds instances_mutation() across the metadata and credential writes."""
-    if password and (
-        previous is None or previous.base_url != instance.base_url or previous.verify_ssl != instance.verify_ssl
-    ):
-        try:
-            credentials.delete(instance.name)
-        except Exception:
-            raise HTTPException(
-                status_code=503, detail="Could not clear the stored app password; the instance was not changed"
-            ) from None
-
-    save_instances(instances)
-    failed = False
+    """Caller holds instances_mutation(). The atomic file replacement publishes the new key."""
     if password:
+        instance.credential_id = secrets.token_hex(16)
         try:
-            credentials.set(instance.name, password)
+            credentials.set(instance.credential_key, password)
         except Exception as exc:
-            failed = True
+            _cleanup_credential(instance.credential_key)
             logger.error("Could not store instance password (%s)", type(exc).__name__)
+            raise HTTPException(
+                status_code=503, detail="The app password could not be stored; the instance was not changed"
+            ) from None
+    elif previous:
+        instance.credential_id = previous.credential_id
+
+    try:
+        save_instances(instances)
+    except Exception as exc:
+        if password:
+            _cleanup_credential(instance.credential_key)
+        logger.error("Could not save instance (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503, detail="The instance could not be saved; nothing was changed"
+        ) from None
 
     if previous != instance or password:
         before = _instance_audit_fields(previous) if previous else {}
         after = _instance_audit_fields(instance)
-        if previous or failed:
-            after["password_changed"] = bool(password) and not failed
+        if previous:
+            after["password_changed"] = bool(password)
         action = "instance_update" if previous else "instance_add"
         _audit_landed_write(instance.name, action, before, after)
-    if failed:
-        raise HTTPException(
-            status_code=503,
-            detail="The instance was saved, but its app password could not be stored; enter it again",
-        )
+    if previous and previous.credential_key != instance.credential_key:
+        _cleanup_credential(previous.credential_key)
 
 
 @router.delete("/instances/{name}", status_code=204)
 def instance_delete(name: str):
     with instances_mutation():
         current = _instance(name)
+        instances = [item for item in load_instances() if item.name != name]
         try:
-            credentials.delete(name)
-        except Exception:
+            save_instances(instances)
+        except Exception as exc:
+            logger.error("Could not remove instance (%s)", type(exc).__name__)
             raise HTTPException(
-                status_code=503, detail="Could not remove the stored app password; the instance was not removed"
+                status_code=503, detail="The instance could not be removed; nothing was changed"
             ) from None
-        save_instances([item for item in load_instances() if item.name != name])
-        clear_gravity_pending(name)
         _audit_landed_write(name, "instance_delete", _instance_audit_fields(current), {})
+        _cleanup_credential(current.credential_key)
+        clear_gravity_pending(name)
 
 
 @router.patch("/instances/{name}")

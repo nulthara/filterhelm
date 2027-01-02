@@ -12,7 +12,7 @@ import os
 import stat
 import tempfile
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,6 +34,11 @@ class Instance:
     base_url: str
     notes: str = ""
     verify_ssl: bool = True
+    credential_id: str = ""
+
+    @property
+    def credential_key(self) -> str:
+        return f"{self.name}:{self.credential_id}" if self.credential_id else self.name
 
     def __post_init__(self) -> None:
         try:
@@ -92,7 +97,10 @@ def load_instances() -> list[Instance]:
 def save_instances(instances: list[Instance]) -> None:
     _ensure_data_dir()
     raw = [
-        {"name": i.name, "base_url": i.base_url, "notes": i.notes, "verify_ssl": i.verify_ssl}
+        {
+            "name": i.name, "base_url": i.base_url, "notes": i.notes, "verify_ssl": i.verify_ssl,
+            **({"credential_id": i.credential_id} if i.credential_id else {}),
+        }
         for i in instances
     ]
     _atomic_write(INSTANCES_FILE, lambda fh: yaml.safe_dump(raw, fh, sort_keys=False))
@@ -139,14 +147,6 @@ class CredentialStoreError(RuntimeError):
     pass
 
 
-def password_for(instance: Instance, load: Callable[[], list[Instance]], store: CredentialStore) -> str | None:
-    with instances_mutation():
-        saved = next((item for item in load() if item.name == instance.name), None)
-        if saved is None or saved.base_url != instance.base_url or saved.verify_ssl != instance.verify_ssl:
-            return None
-        return store.get(instance.name)
-
-
 class CredentialStore:
     """Stores each instance's app password.
 
@@ -180,7 +180,9 @@ class CredentialStore:
     def get(self, instance_name: str) -> str | None:
         if self._keyring is not None:
             try:
-                return self._keyring.get_password(self.SERVICE_NAME, instance_name)
+                password = self._keyring.get_password(self.SERVICE_NAME, instance_name)
+                if password is not None:
+                    return password
             except Exception:
                 pass
         return self._load_fallback().get(instance_name)
@@ -197,6 +199,9 @@ class CredentialStore:
         self._save_fallback(secrets)
 
     def delete(self, instance_name: str) -> None:
+        secrets = self._load_fallback()
+        secrets.pop(instance_name, None)
+        self._save_fallback(secrets)
         if self._keyring is not None:
             try:
                 self._keyring.delete_password(self.SERVICE_NAME, instance_name)
@@ -209,9 +214,6 @@ class CredentialStore:
                 raise CredentialStoreError("Could not verify credential removal") from None
             if remaining is not None:
                 raise CredentialStoreError("Credential was not removed")
-        secrets = self._load_fallback()
-        secrets.pop(instance_name, None)
-        self._save_fallback(secrets)
 
     @staticmethod
     def _load_fallback() -> dict:

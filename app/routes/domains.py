@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.audit import record
-from app.config import CredentialStore, Instance, load_instances, password_for
+from app.config import CredentialStore, Instance, load_instances
 from app.pihole_client import Domain, PiholeAPIError, PiholeClient, group_ids_for_names
 
 logger = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ def _instance(name: str) -> Instance:
 
 
 def _client(instance: Instance) -> PiholeClient:
-    password = password_for(instance, load_instances, credentials)
+    password = credentials.get(instance.credential_key)
     if not password:
         raise HTTPException(status_code=409, detail="No credential stored")
     return PiholeClient(instance.base_url, password, verify_ssl=instance.verify_ssl)

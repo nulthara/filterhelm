@@ -707,14 +707,14 @@ def test_instance_update_preserves_password_when_left_blank(monkeypatch):
 
 
 def test_instance_update_can_replace_password(monkeypatch):
-    _, credentials = setup_api(monkeypatch)
+    instances, credentials = setup_api(monkeypatch)
 
     api.instance_update(
         "pihole1",
         api.InstanceUpdate(base_url="http://pihole1", app_password="replacement", notes="Primary"),
     )
 
-    assert credentials.get("pihole1") == "replacement"
+    assert credentials.get(instances[0].credential_key) == "replacement"
 
 
 def test_instance_can_disable_tls_verification(monkeypatch):
@@ -3504,7 +3504,7 @@ def test_instance_update_requires_password_when_destination_changes(monkeypatch)
     update.app_password = "replacement"
     api.instance_update("pihole1", update)
     assert instances[0].base_url == update.base_url
-    assert credentials.get("pihole1") == "replacement"
+    assert credentials.get(instances[0].credential_key) == "replacement"
 
 
 def test_instance_update_requires_password_to_disable_tls(monkeypatch):
@@ -3518,7 +3518,7 @@ def test_instance_update_requires_password_to_disable_tls(monkeypatch):
     update.app_password = "replacement"
     api.instance_update("pihole1", update)
     assert not instances[0].verify_ssl
-    assert credentials.get("pihole1") == "replacement"
+    assert credentials.get(instances[0].credential_key) == "replacement"
     api.instance_update("pihole1", api.InstanceUpdate(base_url=update.base_url))
     assert instances[0].verify_ssl
 
@@ -3565,107 +3565,156 @@ def _move_instance(method):
 
 
 @pytest.mark.parametrize("method", ["PATCH", "POST"])
-def test_destination_change_never_exposes_old_password(monkeypatch, method):
+def test_destination_change_never_mixes_passwords(monkeypatch, method):
     instances, store = setup_api(monkeypatch)
     old = instances[0]
-    writing = threading.Event()
-    reading = threading.Event()
-    resume = threading.Event()
-    save = store.set
     client = Mock()
     monkeypatch.setattr(api, "PiholeClient", client)
+    staged, published = threading.Event(), threading.Event()
+    save, finish = threading.Event(), threading.Event()
 
-    def pause(name, password):
-        writing.set()
-        assert resume.wait(5)
-        save(name, password)
+    def pause_after(write, ready, resume):
+        def wrapped(*args):
+            write(*args)
+            ready.set()
+            assert resume.wait(5)
+        return wrapped
 
-    def read():
-        current = instances[0]
-        reading.set()
-        api._client(current)
-        with pytest.raises(HTTPException) as caught:
-            api._client(old)
-        assert caught.value.status_code == 409
-
-    monkeypatch.setattr(store, "set", pause)
-    with ThreadPoolExecutor(2) as pool:
+    monkeypatch.setattr(store, "set", pause_after(store.set, staged, save))
+    monkeypatch.setattr(api, "save_instances", pause_after(api.save_instances, published, finish))
+    with ThreadPoolExecutor(1) as pool:
         writer = pool.submit(_move_instance, method)
         try:
-            assert writing.wait(5)
-            assert store.get(old.name) is None
-            reader = pool.submit(read)
-            assert reading.wait(5)
-            assert not reader.done()
-            client.assert_not_called()
+            for event, url, password in [
+                (staged, old.base_url, "secret"),
+                (published, "http://pihole2", "replacement"),
+            ]:
+                assert event.wait(5)
+                api._client(old)
+                client.assert_called_with("http://pihole1", "secret", verify_ssl=True)
+                api._client(api.load_instances()[0])
+                client.assert_called_with(url, password, verify_ssl=True)
+                save.set()
         finally:
-            resume.set()
+            save.set()
+            finish.set()
         writer.result(timeout=5)
-        reader.result(timeout=5)
-    client.assert_called_once_with("http://pihole2", "replacement", verify_ssl=True)
+    assert store.values == {instances[0].credential_key: "replacement"}
 
 
 @pytest.mark.parametrize("method", ["PATCH", "POST"])
-def test_failed_password_write_leaves_no_password_for_new_destination(monkeypatch, method, caplog):
+def test_failed_password_write_changes_nothing(monkeypatch, method, caplog):
     instances, store = setup_api(monkeypatch)
+    original = instances.copy()
     audit = Mock()
     monkeypatch.setattr(api, "record", audit)
-    monkeypatch.setattr(store, "set", Mock(side_effect=OSError("private replacement")))
+
+    def fail(key, password):
+        store.values[key] = password
+        raise RuntimeError("private replacement")
+
+    monkeypatch.setattr(store, "set", fail)
     with pytest.raises(HTTPException) as caught:
         _move_instance(method)
     assert caught.value.status_code == 503
-    assert caught.value.detail == "The instance was saved, but its app password could not be stored; enter it again"
-    assert instances[0].base_url == "http://pihole2"
-    assert api.instance_test("pihole1")["detail"] == "No credential stored"
-    audit.assert_called_once_with(
-        "pihole1", "instance_update",
-        {"base_url": "http://pihole1", "notes": "Primary", "verify_ssl": True},
-        {"base_url": "http://pihole2", "notes": "", "verify_ssl": True, "password_changed": False},
-    )
-    assert "OSError" in caplog.text
-    assert "replacement" not in caplog.text
-
-
-def test_failed_password_write_keeps_password_for_same_destination(monkeypatch):
-    instances, store = setup_api(monkeypatch)
-    monkeypatch.setattr(store, "set", Mock(side_effect=OSError))
-    update = api.InstanceUpdate(base_url=instances[0].base_url, notes="Primary", app_password="replacement")
-    with pytest.raises(HTTPException) as caught:
-        api.instance_update("pihole1", update)
-    assert caught.value.status_code == 503
-    assert store.get("pihole1") == "secret"
+    assert caught.value.detail == "The app password could not be stored; the instance was not changed"
+    assert instances == original
+    assert store.values == {"pihole1": "secret"}
+    audit.assert_not_called()
+    assert "RuntimeError" in caplog.text
+    assert "private" not in caplog.text and "replacement" not in caplog.text
 
 
 @pytest.mark.parametrize("method", ["PATCH", "POST", "DELETE"])
-def test_password_clear_failure_changes_nothing(monkeypatch, method):
+def test_failed_instance_write_changes_nothing(monkeypatch, method, caplog):
     instances, store = setup_api(monkeypatch)
-    monkeypatch.setattr(store, "delete", Mock(side_effect=OSError("private error")))
+    api.instance_update("pihole1", api.InstanceUpdate(base_url="http://pihole1", app_password="original"))
+    original = instances.copy()
+    passwords = store.values.copy()
     audit = Mock()
     monkeypatch.setattr(api, "record", audit)
+    monkeypatch.setattr(api, "save_instances", Mock(side_effect=OSError("private replacement")))
     with pytest.raises(HTTPException) as caught:
         if method == "DELETE":
             api.instance_delete("pihole1")
         else:
             _move_instance(method)
     assert caught.value.status_code == 503
-    if method == "DELETE":
-        assert caught.value.detail == "Could not remove the stored app password; the instance was not removed"
-    else:
-        assert caught.value.detail == "Could not clear the stored app password; the instance was not changed"
-    assert instances == [Instance("pihole1", "http://pihole1", notes="Primary")]
-    assert store.get("pihole1") == "secret"
+    verb = "removed" if method == "DELETE" else "saved"
+    assert caught.value.detail == f"The instance could not be {verb}; nothing was changed"
+    assert instances == original
+    assert store.values == passwords
     audit.assert_not_called()
+    assert "OSError" in caplog.text
+    assert "private" not in caplog.text and "replacement" not in caplog.text
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_failed_cleanup_does_not_fail_the_change(monkeypatch, method, caplog):
+    instances, store = setup_api(monkeypatch)
+    audit = Mock()
+    monkeypatch.setattr(api, "record", audit)
+    cleanup = Mock(side_effect=RuntimeError("private secret"))
+    monkeypatch.setattr(store, "delete", cleanup)
+    if method == "PATCH":
+        _move_instance(method)
+        assert instances[0].base_url == "http://pihole2"
+        assert store.get(instances[0].credential_key) == "replacement"
+        action = "instance_update"
+    else:
+        api.instance_delete("pihole1")
+        assert not instances
+        action = "instance_delete"
+    cleanup.assert_called_once_with("pihole1")
+    audit.assert_called_once()
+    assert audit.call_args.args[1] == action
+    assert "RuntimeError" in caplog.text
+    assert all(value not in caplog.text for value in ("private", "secret", "replacement"))
+
+
+def test_legacy_instance_keeps_its_password(monkeypatch):
+    instances, store = setup_api(monkeypatch)
+    client = Mock()
+    monkeypatch.setattr(api, "PiholeClient", client)
+    api._client(instances[0])
+    client.assert_called_once_with("http://pihole1", "secret", verify_ssl=True)
+    edit = api.InstanceUpdate(base_url="http://pihole1", notes="Edited")
+    api.instance_update("pihole1", edit)
+    assert not instances[0].credential_id
+    assert store.values == {"pihole1": "secret"}
+    edit.app_password = "replacement"
+    api.instance_update("pihole1", edit)
+    key = instances[0].credential_key
+    assert re.fullmatch(r"pihole1:[0-9a-f]{32}", key)
+    assert store.values == {key: "replacement"}
+    api.instance_update("pihole1", edit)
+    assert instances[0].credential_key != key
+    assert store.values == {instances[0].credential_key: "replacement"}
 
 
 @pytest.mark.parametrize("module", [api, clients, domains, drift, groups, lookup, query_log])
-@pytest.mark.parametrize("change", [{"base_url": "http://pihole2"}, {"verify_ssl": False}])
-def test_stale_instance_gets_no_password(monkeypatch, module, change):
-    old = Instance("pihole1", "http://pihole1")
-    monkeypatch.setattr(module, "load_instances", lambda: [replace(old, **change)])
-    monkeypatch.setattr(module, "credentials", FakeCredentials())
+def test_all_clients_use_the_instance_credential(monkeypatch, module):
+    instance = Instance("pihole1", "http://pihole1", credential_id="a" * 32)
+    store = FakeCredentials()
+    store.set(instance.credential_key, "replacement")
+    monkeypatch.setattr(module, "credentials", store)
     client = Mock()
     monkeypatch.setattr(module, "PiholeClient", client)
-    with pytest.raises(HTTPException) as caught:
-        module._client(old)
-    assert caught.value.status_code == 409
-    client.assert_not_called()
+    module._client(instance)
+    client.assert_called_once_with(instance.base_url, "replacement", verify_ssl=True)
+
+
+def test_credential_id_is_not_exposed(monkeypatch):
+    instances, store = setup_api(monkeypatch)
+    audit = Mock()
+    monkeypatch.setattr(api, "record", audit)
+    added = _move_instance("POST")
+    credential_id = instances[0].credential_id
+    edited = api.instance_update("pihole1", api.InstanceUpdate(base_url="http://pihole2", notes="Edited"))
+    assert credential_id and instances[0].credential_id == credential_id
+    assert store.get(instances[0].credential_key) == "replacement"
+    listed = api.instances_list()
+    api.instance_delete("pihole1")
+    assert not store.values
+    for value in ("credential_id", credential_id, "replacement"):
+        assert value not in repr((added, edited, listed, audit.call_args_list))
