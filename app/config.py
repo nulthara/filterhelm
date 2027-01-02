@@ -12,7 +12,7 @@ import os
 import stat
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -135,6 +135,18 @@ def clear_gravity_pending(instance_name: str) -> None:
         _save_pending_gravity(names)
 
 
+class CredentialStoreError(RuntimeError):
+    pass
+
+
+def password_for(instance: Instance, load: Callable[[], list[Instance]], store: CredentialStore) -> str | None:
+    with instances_mutation():
+        saved = next((item for item in load() if item.name == instance.name), None)
+        if saved is None or saved.base_url != instance.base_url or saved.verify_ssl != instance.verify_ssl:
+            return None
+        return store.get(instance.name)
+
+
 class CredentialStore:
     """Stores each instance's app password.
 
@@ -190,6 +202,13 @@ class CredentialStore:
                 self._keyring.delete_password(self.SERVICE_NAME, instance_name)
             except Exception:
                 pass
+            # get() would hide a keyring outage behind the fallback file.
+            try:
+                remaining = self._keyring.get_password(self.SERVICE_NAME, instance_name)
+            except Exception:
+                raise CredentialStoreError("Could not verify credential removal") from None
+            if remaining is not None:
+                raise CredentialStoreError("Credential was not removed")
         secrets = self._load_fallback()
         secrets.pop(instance_name, None)
         self._save_fallback(secrets)

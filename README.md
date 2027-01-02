@@ -156,6 +156,9 @@ that file, but it is not encrypted. Protect the data directory and its backups
 accordingly.
 
 Enter the app password again when you change the instance URL or turn off TLS verification.
+If the password write fails after a move, the instance has no password until you enter it
+again. If FilterHelm cannot read the configured keyring, it blocks adding, moving, and
+removing instances until the keyring is readable again.
 
 ### Authentication
 

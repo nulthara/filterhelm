@@ -34,6 +34,7 @@ from app.config import (
     load_pending_gravity,
     mark_gravity_pending,
     instances_mutation,
+    password_for,
     save_instances,
 )
 from app.pihole_client import Adlist, DatabaseInfo, FtlAction, FtlInfo, PiholeActionUnconfirmedError, PiholeAPIError, PiholeClient, SensorsInfo, SystemInfo, group_ids_for_names
@@ -476,7 +477,7 @@ def _health_info(system: SystemInfo | None, ftl: FtlInfo, database: DatabaseInfo
 def _connection(instance: Instance, *, health: bool = False) -> tuple[
     Literal["success", "warning", "error"], str, dict[str, Any] | None, dict[str, Any] | None,
 ]:
-    password = credentials.get(instance.name)
+    password = password_for(instance, load_instances, credentials)
     if not password:
         return "warning", "No credential stored", None, None
     try:
@@ -518,7 +519,7 @@ def _connection(instance: Instance, *, health: bool = False) -> tuple[
 
 
 def _client(instance: Instance) -> PiholeClient:
-    password = credentials.get(instance.name)
+    password = password_for(instance, load_instances, credentials)
     if not password:
         raise HTTPException(status_code=409, detail="No credential stored")
     return PiholeClient(instance.base_url, password, verify_ssl=instance.verify_ssl)
@@ -754,14 +755,7 @@ def instance_save(payload: InstanceInput):
             verify_ssl=payload.verify_ssl,
         )
         instances.append(instance)
-        save_instances(instances)
-        credentials.set(payload.name, payload.app_password)
-        after = _instance_audit_fields(instance)
-        if previous is None:
-            _audit_landed_write(instance.name, "instance_add", {}, after)
-        else:
-            _audit_landed_write(instance.name, "instance_update", _instance_audit_fields(previous),
-                                {**after, "password_changed": True})
+        _save_with_password(instances, previous, instance, payload.app_password)
     return {
         "name": instance.name,
         "base_url": instance.base_url,
@@ -774,12 +768,54 @@ def _instance_audit_fields(instance: Instance) -> dict[str, Any]:
     return {"base_url": instance.base_url, "notes": instance.notes, "verify_ssl": instance.verify_ssl}
 
 
+def _save_with_password(
+    instances: list[Instance], previous: Instance | None, instance: Instance, password: str | None
+) -> None:
+    """Caller holds instances_mutation() across the metadata and credential writes."""
+    if password and (
+        previous is None or previous.base_url != instance.base_url or previous.verify_ssl != instance.verify_ssl
+    ):
+        try:
+            credentials.delete(instance.name)
+        except Exception:
+            raise HTTPException(
+                status_code=503, detail="Could not clear the stored app password; the instance was not changed"
+            ) from None
+
+    save_instances(instances)
+    failed = False
+    if password:
+        try:
+            credentials.set(instance.name, password)
+        except Exception as exc:
+            failed = True
+            logger.error("Could not store instance password (%s)", type(exc).__name__)
+
+    if previous != instance or password:
+        before = _instance_audit_fields(previous) if previous else {}
+        after = _instance_audit_fields(instance)
+        if previous or failed:
+            after["password_changed"] = bool(password) and not failed
+        action = "instance_update" if previous else "instance_add"
+        _audit_landed_write(instance.name, action, before, after)
+    if failed:
+        raise HTTPException(
+            status_code=503,
+            detail="The instance was saved, but its app password could not be stored; enter it again",
+        )
+
+
 @router.delete("/instances/{name}", status_code=204)
 def instance_delete(name: str):
     with instances_mutation():
         current = _instance(name)
+        try:
+            credentials.delete(name)
+        except Exception:
+            raise HTTPException(
+                status_code=503, detail="Could not remove the stored app password; the instance was not removed"
+            ) from None
         save_instances([item for item in load_instances() if item.name != name])
-        credentials.delete(name)
         clear_gravity_pending(name)
         _audit_landed_write(name, "instance_delete", _instance_audit_fields(current), {})
 
@@ -807,14 +843,8 @@ def instance_update(name: str, payload: InstanceUpdate):
             notes=payload.notes,
             verify_ssl=payload.verify_ssl,
         )
-        save_instances([updated if item.name == name else item for item in load_instances()])
-        if payload.app_password:
-            credentials.set(name, payload.app_password)
-        if updated != current or payload.app_password:
-            _audit_landed_write(
-                name, "instance_update", _instance_audit_fields(current),
-                {**_instance_audit_fields(updated), "password_changed": bool(payload.app_password)},
-            )
+        instances = [updated if item.name == name else item for item in load_instances()]
+        _save_with_password(instances, current, updated, payload.app_password)
     return {
         "name": updated.name,
         "base_url": updated.base_url,

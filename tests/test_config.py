@@ -1,7 +1,10 @@
 import threading
+from dataclasses import replace
+from unittest.mock import Mock
 
 import pytest
 import yaml
+from fastapi import HTTPException
 
 from app import config
 
@@ -92,3 +95,62 @@ def test_load_instances_tolerates_noncanonical_urls(monkeypatch, tmp_path):
         "http://pi.hole",
         "http://192.168.1.3",
     ]
+
+
+def test_password_for_requires_matching_destination():
+    instance = config.Instance("pihole1", "http://pihole1")
+    store = Mock()
+    store.get.return_value = "secret"
+    saved = [replace(instance, notes="Updated")]
+    assert config.password_for(instance, saved.copy, store) == "secret"
+    assert config.password_for(replace(instance, base_url="http://pihole2"), saved.copy, store) is None
+    assert config.password_for(replace(instance, verify_ssl=False), saved.copy, store) is None
+    saved.clear()
+    assert config.password_for(instance, saved.copy, store) is None
+    store.get.assert_called_once_with("pihole1")
+
+
+@pytest.fixture
+def stub_keyring(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "INSTANCES_FILE", tmp_path / "instances.yml")
+    monkeypatch.setattr(config, "SECRETS_FALLBACK_FILE", tmp_path / "secrets.yml")
+    keyring = Mock()
+    keyring.delete_password.side_effect = RuntimeError("private delete error")
+    monkeypatch.setattr(config.CredentialStore, "_try_keyring", staticmethod(lambda: keyring))
+    return keyring
+
+
+def test_credential_delete_reports_a_password_it_could_not_remove(stub_keyring):
+    store = config.CredentialStore()
+    stub_keyring.get_password.return_value = "secret"
+    with pytest.raises(config.CredentialStoreError):
+        store.delete("pihole1")
+    stub_keyring.get_password.return_value = None
+    store.delete("pihole1")
+
+
+def test_credential_delete_fails_closed_when_keyring_is_unreadable(stub_keyring, monkeypatch, caplog):
+    from app.routes import api
+
+    store = config.CredentialStore()
+    stub_keyring.get_password.side_effect = RuntimeError("private read error")
+    with pytest.raises(config.CredentialStoreError):
+        store.delete("pihole1")
+
+    original = config.Instance("pihole1", "http://pihole1")
+    config.save_instances([original])
+    monkeypatch.setattr(api, "credentials", store)
+    monkeypatch.setattr(api, "resolve_instance_destination", lambda value: value)
+    monkeypatch.setattr(api, "record", Mock())
+    with pytest.raises(HTTPException) as caught:
+        api.instance_update(original.name, api.InstanceUpdate(base_url="http://pihole2", app_password="replacement"))
+    assert caught.value.status_code == 503
+    assert caught.value.detail == "Could not clear the stored app password; the instance was not changed"
+    assert "private" not in caplog.text
+    api.record.assert_not_called()
+
+    stub_keyring.get_password.side_effect = None
+    stub_keyring.get_password.return_value = "secret"
+    assert config.load_instances() == [original]
+    assert config.password_for(original, config.load_instances, store) == "secret"
