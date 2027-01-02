@@ -35,6 +35,8 @@ from reading the code.
 | S11 | High | The adversarial review found that S2 is incomplete. Saving an instance writes the new URL before the new password, and readers fetch the two separately. | With a paused or failed password write, the old password went to the new host through both `PATCH` and `POST`. A request holding the old instance sent the new password to the old host |
 | S12 | High | The second adversarial review found that the first S11 fix fails when a keyring is missing at startup and returns later. The old password is stored under the instance name, so it is found again. | After a move without the keyring and a restart with it, the old password went to the new host |
 | S13 | Medium | The first S11 fix deletes the old password before it saves the instance, so a failed save loses a working password. | An edit and a removal with a failed instance write both left `No credential stored` |
+| S14 | Medium | The third adversarial review found that a keyring which accepts a write without storing it loses the password. The save is reported as successful, and the old password is then removed. | A sweep of 112 fault combinations lost the password this way in 30 of them. None sent a wrong password |
+| S15 | Low | Audit entries copy a stored URL as it is. An old or hand-edited `instances.yml` can hold a URL with a password in it. | Updating and removing such an instance both wrote the password to `audit.log` |
 
 ### Areas reviewed with no change needed
 
@@ -55,7 +57,7 @@ from reading the code.
 ## Scope
 
 In:
-- Fixes for S1 to S13.
+- Fixes for S1 to S15.
 - Docs that describe the new behavior.
 - App version 1.0.9 → 1.1.0, because this release also carries the base path feature.
 - Rebuilt `app/static/ui/`.
@@ -102,6 +104,9 @@ and the instance record in `instances.yml` names that ID.
 3. Remove the old password. A failure here is logged and is harmless, because no instance names
    that ID any more.
 
+Step 1 reads the password back. If the keyring does not return it, the password goes to
+`secrets.yml`, and the save fails if it cannot be read from there either.
+
 If step 1 or 2 fails, the instance keeps its old URL and its old password. A request holds one
 instance record, so it can never pair one record's URL with another record's password.
 
@@ -141,8 +146,8 @@ This plan describes unpatched issues in 1.0.9. Do not push it to GitHub before t
 
 - `app/auth.py` — S1, S3, and S8.
 - `app/routes/auth.py` — 503 response when sign-in is busy.
-- `app/routes/api.py` — S2, S4, and S11 to S13.
-- `app/config.py` — S11 to S13, credential IDs and store behavior.
+- `app/routes/api.py` — S2, S4, S11 to S13, and S15.
+- `app/config.py` — S11 to S14, credential IDs and store behavior.
 - `app/routes/lookup.py`, `app/routes/query_log.py`, `app/routes/drift.py`,
   `app/routes/groups.py`, `app/routes/clients.py`, `app/routes/domains.py` — S11, `_client()` only.
 - `app/main.py` — S5 handler.
@@ -257,6 +262,15 @@ This plan describes unpatched issues in 1.0.9. Do not push it to GitHub before t
     - `docs/upgrade-and-backup.md`: add the rollback cost from Approach.
     - `docs/design.md`, the data file table: say that `instances.yml` also holds the ID of each
       stored password, which is not a secret.
+20. **`app/config.py`, S14.** `CredentialStore.set()` confirms the write.
+    - After `set_password()`, call the keyring's `get_password()`. Return only if it equals the
+      password.
+    - If either call raises, or the value differs, write the password to `secrets.yml`.
+    - Then raise `CredentialStoreError` with a fixed message if `self.get()` does not return the
+      password.
+21. **`app/routes/api.py`, S15.** `_instance_audit_fields()` passes the URL through
+    `normalize_instance_url()`. On `URLPolicyError` it records `[invalid URL]`. The stored URL and
+    the API responses do not change.
 
 Step 12 needs `registry.npmjs.org`. If the network fails, stop and report.
 
@@ -350,12 +364,25 @@ There is no new environment variable and no database schema change. `GET /api/ve
   modules. With entries stored under both the name and the ID, each builds its client with the
   password for the ID.
 - `test_credential_id_is_not_exposed` — the ID is absent from instance responses and audit entries.
+- `test_audit_redacts_an_invalid_stored_url` — update and delete an instance whose stored URL holds
+  a username, password, and query token. The audit entry has `[invalid URL]` and no part of the
+  secrets.
 
 `tests/test_config.py`:
 - `test_credential_id_round_trips` — the ID survives a save and load, and is not written when empty.
 - `test_old_password_stays_unused_after_keyring_recovery` — save with a stub keyring, move the
   instance with no keyring, then restart with the keyring. The new password is used.
 - `test_credential_get_checks_file_when_keyring_has_no_entry`.
+- `test_rotation_with_silent_keyring_keeps_a_password` — start with a password in `secrets.yml` and
+  a keyring whose operations all do nothing. The new password is readable after a rotation.
+- `test_credential_set_raises_when_nothing_was_stored` — neither store returns the password.
+- `test_keyring_faults_never_mix_or_lose_passwords` — a fault sweep. The instance starts with the
+  keyring present or absent. During a move, the keyring's `get`, `set`, and `delete` each work,
+  raise, or do nothing, or the keyring is absent, and `save_instances()` works or fails.
+  Check once during the fault and once after a restart with a working keyring.
+  - The password read for the saved URL is never the other URL's password.
+  - After a success, the new password is readable both times.
+  - After a failure, the old URL and password are back once the keyring works.
 - `test_credential_delete_reports_a_password_it_could_not_remove` — an entry that remains and an
   unreadable keyring both raise `CredentialStoreError`. A missing entry does not. The
   `secrets.yml` entry is removed in every case.
