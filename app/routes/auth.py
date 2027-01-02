@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from app.auth import AuthManager, SESSION_COOKIE, session_tokens
+from app.auth import AuthManager, LoginBusyError, SESSION_COOKIE, session_tokens
 from app.audit import record
 from app.base_path import BASE_PATH
 
@@ -36,7 +36,13 @@ def login(payload: LoginInput, request: Request, response: Response):
     if not manager.login_allowed(remote_addr, payload.username):
         record("application", "login_throttled", {}, {"username": payload.username, "remote_addr": remote_addr})
         raise HTTPException(status_code=429, detail="Too many login attempts; try again later")
-    if not manager.authenticate(payload.username, payload.password, remote_addr):
+    try:
+        authenticated = manager.authenticate(payload.username, payload.password, remote_addr)
+    except LoginBusyError as exc:
+        raise HTTPException(
+            status_code=503, detail="Sign-in is busy; try again shortly", headers={"Retry-After": "5"}
+        ) from exc
+    if not authenticated:
         record("application", "login_failed", {}, {"username": payload.username, "remote_addr": remote_addr})
         raise HTTPException(status_code=401, detail="Invalid username or password")
     token = manager.create_session(payload.username)

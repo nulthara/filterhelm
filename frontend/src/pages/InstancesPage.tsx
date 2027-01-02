@@ -4,6 +4,7 @@ import {
   Alert, App, Badge, Button, Descriptions, Dropdown, Empty, Flex, Form, Grid, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Tooltip, Typography,
 } from 'antd'
 import type { DescriptionsProps, TableProps } from 'antd'
+import { needsAppPassword } from '../instancePassword'
 import { healthDetailRows } from '../health'
 import { api, type Download, type FtlAction, type HealthStatus, type Instance, type InstanceHealth, type InstanceInput } from '../api'
 
@@ -110,6 +111,12 @@ export default function InstancesPage({ initialAddOpen = false }: InstancesPageP
   const [backingUp, setBackingUp] = useState<string>()
   const [actionRunning, setActionRunning] = useState<string>()
   const [form] = Form.useForm<InstanceInput>()
+  const baseUrl = Form.useWatch('base_url', form)
+  const verifySsl = Form.useWatch('verify_ssl', form)
+  const passwordRequired = !editing || needsAppPassword(editing, { base_url: baseUrl, verify_ssl: verifySsl })
+  const passwordHelp = passwordRequired
+    ? 'Enter the app password again because the URL or TLS setting changed.'
+    : 'Leave blank to keep the currently stored password.'
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -377,10 +384,10 @@ export default function InstancesPage({ initialAddOpen = false }: InstancesPageP
           <Form.Item
             name="app_password"
             label={editing ? 'Replace app password' : 'App password'}
-            extra={editing ? 'Leave blank to keep the currently stored password.' : undefined}
-            rules={editing ? undefined : [{ required: true }]}
+            extra={editing ? passwordHelp : undefined}
+            rules={[{ required: passwordRequired }]}
           >
-            <Input.Password autoComplete="new-password" placeholder={editing ? 'Unchanged' : undefined} />
+            <Input.Password autoComplete="new-password" placeholder={passwordRequired ? undefined : 'Unchanged'} />
           </Form.Item>
           <Form.Item name="notes" label="Notes" initialValue="">
             <Input.TextArea rows={3} />

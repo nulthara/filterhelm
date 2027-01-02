@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 
 import httpx
 import pytest
@@ -154,3 +155,13 @@ def test_audit_log_route_does_not_modify_the_file(audit_file):
     before = (audit_file.read_bytes(), audit_file.stat().st_mtime_ns)
     audit_log()
     assert (audit_file.read_bytes(), audit_file.stat().st_mtime_ns) == before
+
+
+def test_audit_log_is_created_private(audit_file, monkeypatch):
+    monkeypatch.setattr(os, "chmod", lambda *args: None)
+    previous = os.umask(0o022)
+    try:
+        audit.record("application", "login", {}, {})
+    finally:
+        os.umask(previous)
+    assert audit_file.stat().st_mode & 0o777 == 0o600

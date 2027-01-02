@@ -172,3 +172,8 @@ def test_security_headers_are_added_to_responses():
     assert headers[b"strict-transport-security"] == b"max-age=31536000"
     assert headers[b"x-content-type-options"] == b"nosniff"
     assert headers[b"x-frame-options"] == b"DENY"
+    assert headers[b"cross-origin-opener-policy"] == b"same-origin"
+    assert headers[b"cross-origin-resource-policy"] == b"same-origin"
+    assert headers[b"cache-control"] == b"no-store"
+    messages = run_middleware(SecurityHeadersMiddleware, path="/app/")
+    assert b"cache-control" not in dict(messages[0]["headers"])

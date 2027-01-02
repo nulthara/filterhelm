@@ -744,7 +744,9 @@ def instance_save(payload: InstanceInput):
     except URLPolicyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     with instances_mutation():
-        instances = [item for item in load_instances() if item.name != payload.name]
+        instances = load_instances()
+        previous = next((item for item in instances if item.name == payload.name), None)
+        instances = [item for item in instances if item.name != payload.name]
         instance = Instance(
             name=payload.name,
             base_url=payload.base_url.rstrip("/"),
@@ -754,6 +756,12 @@ def instance_save(payload: InstanceInput):
         instances.append(instance)
         save_instances(instances)
         credentials.set(payload.name, payload.app_password)
+        after = _instance_audit_fields(instance)
+        if previous is None:
+            _audit_landed_write(instance.name, "instance_add", {}, after)
+        else:
+            _audit_landed_write(instance.name, "instance_update", _instance_audit_fields(previous),
+                                {**after, "password_changed": True})
     return {
         "name": instance.name,
         "base_url": instance.base_url,
@@ -762,13 +770,18 @@ def instance_save(payload: InstanceInput):
     }
 
 
+def _instance_audit_fields(instance: Instance) -> dict[str, Any]:
+    return {"base_url": instance.base_url, "notes": instance.notes, "verify_ssl": instance.verify_ssl}
+
+
 @router.delete("/instances/{name}", status_code=204)
 def instance_delete(name: str):
     with instances_mutation():
-        _instance(name)
+        current = _instance(name)
         save_instances([item for item in load_instances() if item.name != name])
         credentials.delete(name)
         clear_gravity_pending(name)
+        _audit_landed_write(name, "instance_delete", _instance_audit_fields(current), {})
 
 
 @router.patch("/instances/{name}")
@@ -780,7 +793,14 @@ def instance_update(name: str, payload: InstanceUpdate):
     except URLPolicyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     with instances_mutation():
-        _instance(name)
+        current = _instance(name)
+        if not payload.app_password and (
+            payload.base_url != current.base_url or (current.verify_ssl and not payload.verify_ssl)
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Enter the app password again to change the URL or turn off TLS verification",
+            )
         updated = Instance(
             name=name,
             base_url=payload.base_url.rstrip("/"),
@@ -790,6 +810,11 @@ def instance_update(name: str, payload: InstanceUpdate):
         save_instances([updated if item.name == name else item for item in load_instances()])
         if payload.app_password:
             credentials.set(name, payload.app_password)
+        if updated != current or payload.app_password:
+            _audit_landed_write(
+                name, "instance_update", _instance_audit_fields(current),
+                {**_instance_audit_fields(updated), "password_changed": bool(payload.app_password)},
+            )
     return {
         "name": updated.name,
         "base_url": updated.base_url,

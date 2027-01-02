@@ -169,6 +169,8 @@ class RateLimitMiddleware:
 class SecurityHeadersMiddleware:
     HEADERS = (
         (b"content-security-policy", b"default-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:"),
+        (b"cross-origin-opener-policy", b"same-origin"),
+        (b"cross-origin-resource-policy", b"same-origin"),
         (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
         (b"referrer-policy", b"no-referrer"),
         (b"strict-transport-security", b"max-age=31536000"),
@@ -184,6 +186,9 @@ class SecurityHeadersMiddleware:
             if message["type"] == "http.response.start":
                 names = {key.lower() for key, _ in message.setdefault("headers", [])}
                 message["headers"].extend((key, value) for key, value in self.HEADERS if key not in names)
+                path = scope["path"]
+                if b"cache-control" not in names and path != APP_PATH and not path.startswith(f"{APP_PATH}/"):
+                    message["headers"].append((b"cache-control", b"no-store"))
             await send(message)
 
         await self.app(scope, receive, send_with_headers)

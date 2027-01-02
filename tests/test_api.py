@@ -691,16 +691,16 @@ def test_instance_update_preserves_password_when_left_blank(monkeypatch):
 
     result = api.instance_update(
         "pihole1",
-        api.InstanceUpdate(base_url="http://new-address/", notes="Updated"),
+        api.InstanceUpdate(base_url="http://pihole1", notes="Updated"),
     )
 
     assert result == {
         "name": "pihole1",
-        "base_url": "http://new-address",
+        "base_url": "http://pihole1",
         "notes": "Updated",
         "verify_ssl": True,
     }
-    assert instances == [Instance(name="pihole1", base_url="http://new-address", notes="Updated")]
+    assert instances == [Instance(name="pihole1", base_url="http://pihole1", notes="Updated")]
     assert credentials.get("pihole1") == "secret"
 
 
@@ -720,7 +720,7 @@ def test_instance_can_disable_tls_verification(monkeypatch):
 
     result = api.instance_update(
         "pihole1",
-        api.InstanceUpdate(base_url="https://pihole1", notes="Local certificate", verify_ssl=False),
+        api.InstanceUpdate(base_url="https://pihole1", notes="Local certificate", verify_ssl=False, app_password="secret"),
     )
 
     assert result["verify_ssl"] is False
@@ -769,7 +769,7 @@ def test_instance_update_validates_resolved_destination(monkeypatch):
     assert instances[0].base_url == "http://pihole1"
 
     result = api.instance_update(
-        "pihole1", api.InstanceUpdate(base_url="http://192.168.1.2", notes="Safe")
+        "pihole1", api.InstanceUpdate(base_url="http://192.168.1.2", notes="Safe", app_password="secret")
     )
     assert result["base_url"] == "http://192.168.1.2"
     route = next(
@@ -3489,3 +3489,67 @@ def test_dns_hostname_set_serializes_concurrent_calls(hostname_state, monkeypatc
 
 def test_dns_hostname_set_route_is_put():
     assert any(route.path == "/api/dns/records/hostname" and "PUT" in route.methods for route in api.router.routes)
+
+
+def test_instance_update_requires_password_when_destination_changes(monkeypatch):
+    instances, credentials = setup_api(monkeypatch)
+    update = api.InstanceUpdate(base_url="http://new-address")
+    with pytest.raises(HTTPException) as caught:
+        api.instance_update("pihole1", update)
+    assert caught.value.status_code == 422
+    assert instances == [Instance(name="pihole1", base_url="http://pihole1", notes="Primary")]
+    assert credentials.get("pihole1") == "secret"
+    update.app_password = "replacement"
+    api.instance_update("pihole1", update)
+    assert instances[0].base_url == update.base_url
+    assert credentials.get("pihole1") == "replacement"
+
+
+def test_instance_update_requires_password_to_disable_tls(monkeypatch):
+    instances, credentials = setup_api(monkeypatch)
+    update = api.InstanceUpdate(base_url="http://pihole1", verify_ssl=False)
+    with pytest.raises(HTTPException) as caught:
+        api.instance_update("pihole1", update)
+    assert caught.value.status_code == 422
+    assert instances == [Instance(name="pihole1", base_url="http://pihole1", notes="Primary")]
+    assert credentials.get("pihole1") == "secret"
+    update.app_password = "replacement"
+    api.instance_update("pihole1", update)
+    assert not instances[0].verify_ssl
+    assert credentials.get("pihole1") == "replacement"
+    api.instance_update("pihole1", api.InstanceUpdate(base_url=update.base_url))
+    assert instances[0].verify_ssl
+
+
+def test_instance_changes_are_audited(monkeypatch):
+    setup_api(monkeypatch)
+    entries = []
+    monkeypatch.setattr(api, "record", lambda *args: entries.append(args))
+    name = "pihole2"
+    added = dict(base_url="http://pihole2", notes="", verify_ssl=True)
+    replaced = dict(added, notes="Secondary")
+    edited = dict(added, notes="Updated")
+    api.instance_save(api.InstanceInput(name=name, app_password="secret", **added))
+    api.instance_save(api.InstanceInput(name=name, app_password="replacement", **replaced))
+    api.instance_update(name, api.InstanceUpdate(**edited))
+    api.instance_update(name, api.InstanceUpdate(**edited))
+    api.instance_delete(name)
+    assert entries == [
+        (name, "instance_add", {}, added),
+        (name, "instance_update", added, dict(replaced, password_changed=True)),
+        (name, "instance_update", replaced, dict(edited, password_changed=False)),
+        (name, "instance_delete", edited, {}),
+    ]
+
+
+def test_validation_errors_do_not_echo_input():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    marker = "private-marker" * 100
+    with TestClient(app) as client:
+        response = client.post("/api/auth/login", headers={"Origin": "http://testserver"}, json={"password": marker})
+    assert response.status_code == 422
+    assert marker not in response.text
+    errors = response.json()["detail"]
+    assert errors and all(set(error) == {"type", "loc", "msg"} for error in errors)

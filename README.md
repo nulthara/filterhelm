@@ -155,6 +155,8 @@ passwords go in `secrets.yml` in the data directory. File permissions (`0600`) p
 that file, but it is not encrypted. Protect the data directory and its backups
 accordingly.
 
+Enter the app password again when you change the instance URL or turn off TLS verification.
+
 ### Authentication
 
 FilterHelm always requires sign-in. It supports two modes, local and proxy. The modes are
@@ -175,7 +177,9 @@ sudo podman exec -it filterhelm python -m app.auth set-password --username admin
   screen.
 - Background status polling does not count as activity, so an unattended tab still times
   out.
-- Five failed sign-ins within 15 minutes lock the account.
+- Five failed sign-ins within 15 minutes lock the account, even when attempts run in parallel.
+- If both password verification slots stay busy for five seconds, sign-in returns HTTP 503
+  with `Retry-After: 5`. The attempt does not count toward lockout.
 
 Lockout is per account, not per client address. Behind a reverse proxy every client shares
 the proxy's address, so per-address limits would lock everyone out at once. The trade-off
@@ -215,6 +219,7 @@ Fetch Metadata marks them as cross-site. These checks apply in both authenticati
 FilterHelm writes a private audit log with `0600` permissions. It records:
 
 - sign-in successes, failures, lockouts, and sign-outs
+- instance additions, edits, and removals
 - backup downloads
 - FTL service actions
 - configuration changes
@@ -258,6 +263,10 @@ Pi-hole destinations are controlled separately by `FILTERHELM_PUBLIC_ALLOWLIST`.
 Responses include a same-origin Content Security Policy, HSTS, and headers that block
 clickjacking, MIME sniffing, referrer leaks, and unneeded browser features. Browsers ignore
 HSTS over plain HTTP, so it takes effect only once the app is served over HTTPS.
+
+FilterHelm sets `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy` to `same-origin`.
+Responses outside the UI path also receive `Cache-Control: no-store` unless they already
+specify a cache policy.
 
 ### Outbound instance policy
 

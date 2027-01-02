@@ -351,10 +351,12 @@ These rules are the reason the project exists. Every feature follows them.
   reverse proxy on a private network.
 - **Credentials stay out of plain config.** Instance passwords live in the OS keyring, or a
   `0600` file when no keyring exists (§7.3). They never reach the browser.
+  Changing the instance URL or turning off TLS verification requires the app password again.
 - **No background activity.** No scheduler and no timer that writes. Page reads are fine.
   Writes happen only on an explicit action.
 - **Traceable.** Every change is audited with the instance, what changed, the old and new
-  values, and a timestamp. Sync tools fail silently, so a change history is worth its cost.
+  values, and a timestamp. This includes adding, editing, and removing instances.
+  Sync tools fail silently, so a change history is worth its cost.
 - **Low upkeep.** FilterHelm is a tool people open occasionally, not a service that must
   stay up. Weigh every new dependency against that.
 - **Tolerates a down instance.** If one instance is unreachable, pages show the rest plus a

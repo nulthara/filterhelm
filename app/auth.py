@@ -9,6 +9,7 @@ import ipaddress
 import os
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Iterable
 from contextvars import ContextVar
@@ -23,8 +24,15 @@ from app.config import DATA_DIR, _ensure_data_dir
 AUTH_DB = DATA_DIR / "auth.db"
 SESSION_COOKIE = "filterhelm_session"
 MAX_SESSION_TOKENS = 8
+MAX_LOGIN_ATTEMPTS = 5
+MAX_CONCURRENT_HASHES = 2
+HASH_WAIT_SECONDS = 5.0
 POLL_HEADER = "x-filterhelm-poll"
 current_user: ContextVar[str | None] = ContextVar("current_user", default=None)
+
+
+class LoginBusyError(RuntimeError):
+    pass
 
 
 def session_tokens(cookie_headers: Iterable[str]) -> list[str]:
@@ -74,6 +82,7 @@ class AuthManager:
     def __init__(self, database: Path = AUTH_DB, config: AuthConfig | None = None):
         self.database = database
         self.config = config or AuthConfig.from_env()
+        self._hash_slots = threading.BoundedSemaphore(MAX_CONCURRENT_HASHES)
         self.hasher = PasswordHasher()
         self._dummy_hash = self.hasher.hash(secrets.token_urlsafe(32))
         self._initialized = False
@@ -145,35 +154,47 @@ class AuthManager:
     def login_allowed(self, remote_addr: str, username: str, now: int | None = None) -> bool:
         now = int(time.time()) if now is None else now
         with self.connect() as database:
+            count = database.execute(
+                "SELECT COUNT(*) FROM login_attempts WHERE username = ? AND attempted_at >= ?",
+                (username, now - 15 * 60),
+            ).fetchone()[0]
+        return count < MAX_LOGIN_ATTEMPTS
+
+    def _reserve_attempt(self, remote_addr: str, username: str, now: int) -> bool:
+        with self.connect() as database:
+            database.execute("BEGIN IMMEDIATE")
             database.execute("DELETE FROM login_attempts WHERE attempted_at < ?", (now - 15 * 60,))
             # issue #1: gate on username — the client IP is the shared proxy's, so an IP gate here locks out every account
             count = database.execute(
                 "SELECT COUNT(*) FROM login_attempts WHERE username = ?", (username,)
             ).fetchone()[0]
-        return count < 5
-
-    def authenticate(self, username: str, password: str, remote_addr: str) -> bool:
-        now = int(time.time())
-        if not self.login_allowed(remote_addr, username, now):
-            return False
-        with self.connect() as database:
-            row = database.execute("SELECT password_hash FROM users WHERE username = ?", (username,)).fetchone()
-        valid = False
-        try:
-            verified = self.hasher.verify(row["password_hash"] if row is not None else self._dummy_hash, password)
-            valid = row is not None and verified
-        except VerifyMismatchError:
-            pass
-        if valid:
-            with self.connect() as database:
-                database.execute("DELETE FROM login_attempts WHERE username = ?", (username,))
-            return True
-        with self.connect() as database:
+            if count >= MAX_LOGIN_ATTEMPTS:
+                return False
             database.execute(
                 "INSERT INTO login_attempts(remote_addr, username, attempted_at) VALUES(?, ?, ?)",
                 (remote_addr, username, now),
             )
-        return False
+            return True
+
+    def authenticate(self, username: str, password: str, remote_addr: str) -> bool:
+        if not self._hash_slots.acquire(timeout=HASH_WAIT_SECONDS):
+            raise LoginBusyError
+        try:
+            if not self._reserve_attempt(remote_addr, username, int(time.time())):
+                return False
+            with self.connect() as database:
+                row = database.execute("SELECT password_hash FROM users WHERE username = ?", (username,)).fetchone()
+            try:
+                verified = self.hasher.verify(row["password_hash"] if row is not None else self._dummy_hash, password)
+            except VerifyMismatchError:
+                return False
+            if row is None or not verified:
+                return False
+            with self.connect() as database:
+                database.execute("DELETE FROM login_attempts WHERE username = ?", (username,))
+            return True
+        finally:
+            self._hash_slots.release()
 
     def create_session(self, username: str, now: int | None = None) -> str:
         now = int(time.time()) if now is None else now
@@ -194,7 +215,9 @@ class AuthManager:
         token_hash = self._token_hash(token)
         with self.connect() as database:
             row = database.execute("SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)).fetchone()
-            if row is None or row["expires_at"] <= now or row["last_seen"] + self.config.idle_seconds <= now:
+            if row is None:
+                return None
+            if row["expires_at"] <= now or row["last_seen"] + self.config.idle_seconds <= now:
                 database.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
                 return None
             if refresh_last_seen:

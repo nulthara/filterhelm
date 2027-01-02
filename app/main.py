@@ -8,8 +8,9 @@ process manager / systemd unit, not here.
 """
 from __future__ import annotations
 
-from fastapi import FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -26,6 +27,14 @@ from app.security import SameOriginMiddleware
 
 hardening = HardeningConfig.from_environment()
 app = FastAPI(title="FilterHelm")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    detail = [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
 app.add_middleware(SameOriginMiddleware)
 app.add_middleware(
     RateLimitMiddleware,

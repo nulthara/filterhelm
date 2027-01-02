@@ -27,7 +27,8 @@ def record(instance: str, action: str, before: dict, after: dict) -> None:
         "before": before,
         "after": after,
     }
-    with open(AUDIT_FILE, "a") as fh:
+    fd = os.open(AUDIT_FILE, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "a") as fh:
         fh.write(json.dumps(entry) + "\n")
     try:
         os.chmod(AUDIT_FILE, 0o600)

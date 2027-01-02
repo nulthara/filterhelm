@@ -1,9 +1,15 @@
+from __future__ import annotations
+
 import asyncio
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
 
-from fastapi import Request, Response
+import pytest
+from fastapi import HTTPException, Request, Response
 
-from app.auth import AuthConfig, AuthManager, session_tokens
+from app.auth import AuthConfig, AuthManager, LoginBusyError, MAX_CONCURRENT_HASHES, session_tokens
 from app.auth_middleware import AuthenticationMiddleware
 from app.routes import auth
 
@@ -293,3 +299,86 @@ def test_logout_revokes_every_session_cookie(tmp_path, monkeypatch):
 
     for token in tokens:
         assert manager.session_user(token) is None
+
+
+def test_parallel_failures_do_not_exceed_the_lockout(tmp_path):
+    manager = local_manager(tmp_path)
+    manager.set_password("admin", "a sufficiently long password")
+    manager.hasher = Mock()
+    manager.hasher.verify.return_value = False
+    start = threading.Barrier(20)
+
+    def attempt(_):
+        start.wait(timeout=5)
+        return manager.authenticate("admin", "wrong", "localhost")
+
+    with ThreadPoolExecutor(20) as pool:
+        assert list(pool.map(attempt, range(20))) == [False] * 20
+    assert manager.hasher.verify.call_count == 5
+
+
+def test_password_hashing_is_bounded(tmp_path):
+    manager = local_manager(tmp_path)
+    manager.initialize()
+    lock = threading.Lock()
+    full = threading.Event()
+    release = threading.Event()
+    active = peak = 0
+
+    def verify(*args):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == MAX_CONCURRENT_HASHES:
+                full.set()
+        assert release.wait(5)
+        with lock:
+            active -= 1
+        return False
+
+    manager.hasher = Mock(verify=verify)
+    with ThreadPoolExecutor(8) as pool:
+        futures = [pool.submit(manager.authenticate, str(i), "wrong", "localhost") for i in range(8)]
+        assert full.wait(5)
+        release.set()
+        assert all(f.result() is False for f in futures)
+    assert peak == MAX_CONCURRENT_HASHES
+
+
+def test_login_reports_busy_when_no_hash_slot_is_free(tmp_path, monkeypatch):
+    manager = local_manager(tmp_path)
+    manager.set_password("admin", "a sufficiently long password")
+    monkeypatch.setattr("app.auth.HASH_WAIT_SECONDS", 0.001)
+    monkeypatch.setattr(auth, "manager", manager)
+    record = Mock()
+    monkeypatch.setattr(auth, "record", record)
+    for _ in range(MAX_CONCURRENT_HASHES):
+        assert manager._hash_slots.acquire(blocking=False)
+    with pytest.raises(LoginBusyError):
+        manager.authenticate("admin", "wrong", "localhost")
+    with pytest.raises(HTTPException) as caught:
+        auth.login(auth.LoginInput(username="admin", password="wrong"), Request({"type": "http"}), Response())
+    assert caught.value.status_code == 503
+    assert caught.value.detail == "Sign-in is busy; try again shortly"
+    assert caught.value.headers["Retry-After"] == "5"
+    record.assert_not_called()
+    with manager.connect() as database:
+        assert database.execute("SELECT COUNT(*) FROM login_attempts").fetchone()[0] == 0
+
+
+def test_successful_login_clears_attempts(tmp_path):
+    manager = local_manager(tmp_path)
+    manager.set_password("admin", "a sufficiently long password")
+    for _ in range(4):
+        assert not manager.authenticate("admin", "wrong", "localhost")
+    assert manager.authenticate("admin", "a sufficiently long password", "localhost")
+    with manager.connect() as database:
+        assert database.execute("SELECT COUNT(*) FROM login_attempts").fetchone()[0] == 0
+
+
+def test_unknown_session_token_does_not_write(tmp_path):
+    manager = local_manager(tmp_path)
+    with manager.connect() as database:
+        database.execute("BEGIN IMMEDIATE")
+        assert manager.session_user("unknown") is None

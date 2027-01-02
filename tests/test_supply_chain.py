@@ -277,3 +277,12 @@ def test_sample_compose_data_volume_matches_image() -> None:
     assert data is not None
     assert f"filterhelm-data:{data[1]}" in compose["services"]["filterhelm"]["volumes"]
     assert "filterhelm-data" in compose["volumes"]
+
+
+def test_publish_checkout_does_not_persist_credentials() -> None:
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/publish-image.yml").read_text())
+    steps = workflow["jobs"]["publish"]["steps"]
+    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["persist-credentials"] is False
